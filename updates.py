@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 )
 from icons import Action
 
-VERSION = "0.1.5"
+VERSION = "0.1.6"
 REPO = "tomservaux/SpinShow"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases"

@@ -97,6 +97,33 @@ def prepare(source, seconds, fit, output, prepared=False, progress=None, comment
     return header, 0 if still else 2
 
 
+def check_display(d, expected, expected_state):
+    if d.params[69] != 0 or struct.unpack_from("<HHH", d.params, 70) != (
+        638,
+        672,
+        672,
+    ):
+        raise ValueError("Unsupported display format")
+    before = d.playlist()
+    if expected is not None and before != expected:
+        raise ValueError("Fan playlist changed. Refresh before publishing.")
+    if expected_state is not None:
+        mode, number = d.playback()
+        if mode != expected_state[0] or (mode and number != expected_state[1]):
+            raise ValueError(
+                "Live show changed. Review it before publishing again."
+            )
+    return before
+
+
+def trim_playlist(entries, state, keep, report):
+    with Display() as d:
+        check_display(d, entries, state)
+        if keep < len(entries):
+            remove_entries(d, entries, report, keep=keep)
+    return entries[:keep]
+
+
 def upload(
     source,
     seconds,
@@ -113,6 +140,7 @@ def upload(
     stage=None,
     payload=None,
     required_bytes=0,
+    keep=0,
 ):
     def notify(key, message):
         report(message)
@@ -132,21 +160,7 @@ def upload(
         ident = secrets.token_hex(4).upper().encode()
         notify("check", "Checking the display…")
         with Display() as d:
-            if d.params[69] != 0 or struct.unpack_from("<HHH", d.params, 70) != (
-                638,
-                672,
-                672,
-            ):
-                raise ValueError("Unsupported display format")
-            before = d.playlist()
-            if expected is not None and before != expected:
-                raise ValueError("Fan playlist changed. Refresh before publishing.")
-            if expected_state is not None:
-                mode, number = d.playback()
-                if mode != expected_state[0] or (mode and number != expected_state[1]):
-                    raise ValueError(
-                        "Live show changed. Review it before publishing again."
-                    )
+            before = check_display(d, expected, expected_state)
             if any(
                 (n == name and removing is None) or key == ident for n, key, _ in before
             ):
@@ -160,8 +174,8 @@ def upload(
             if removing is not None and before:
                 if expected is None:
                     raise ValueError("Review the playlist before removing files.")
-                remove_entries(d, expected, removing)
-                before = []
+                remove_entries(d, expected, removing, keep=keep)
+                before = before[:keep]
             meta = struct.pack("<101sB9sBH", name.encode(), 1, ident, kind, 512)
             with socket.create_connection(
                 ("10.10.10.1", 50115), 15, source_address=(d.s.getsockname()[0], 0)
@@ -189,7 +203,7 @@ def upload(
                         f"Upload unconfirmed ({response.hex()}). Refresh before retrying."
                     )
             after = d.playlist()
-            if removing is not None and len(after) != 1:
+            if removing is not None and len(after) != len(before) + 1:
                 raise ValueError(
                     "Unexpected playlist after publishing. Refresh the display."
                 )

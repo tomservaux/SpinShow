@@ -52,7 +52,9 @@ class FilePublishTests(TestCase):
                 if not live:
                     import json
 
-                    self.assertEqual(json.loads(frame.info["comment"]), {"display_name": "Café"})
+                    self.assertEqual(
+                        json.loads(frame.info["comment"]), {"display_name": "Café"}
+                    )
                 else:
                     self.assertNotIn("comment", frame.info)
             payloads.append((kind, struct.unpack_from("<II", header, 36)))
@@ -212,3 +214,112 @@ class FilePublishTests(TestCase):
         local = read_json(active_publication(self.lib, *result))
         for row, orig in zip(local["items"], rows):
             self.assertEqual(Path(row[0]).read_bytes(), Path(orig[0]).read_bytes())
+
+    def test_incremental_publish(self):
+        from publication import publish_inputs, project_sequence, publication_path
+        from copy import deepcopy
+        from timeline import build
+
+        live = []
+        serial = 0
+
+        def append(path, seconds, fit, name, **kwargs):
+            nonlocal serial
+            self.assertEqual(kwargs["expected"], live)
+            if kwargs["removing"]:
+                del live[kwargs["keep"] :]
+            serial += 1
+            live.append((name, f"{serial:08}".encode(), round(seconds)))
+            return live.copy(), None
+
+        def trim(entries, state, keep, report):
+            self.assertEqual(entries, live)
+            del live[keep:]
+            return live.copy()
+
+        def run(project, expected, sent):
+            keep, _ = publish_inputs(self.lib, project, live, "Fan")
+            self.assertEqual(keep, expected)
+            with (
+                patch("publication.upload", side_effect=append) as up,
+                patch("publication.trim_playlist", side_effect=trim),
+                patch("publication.select_item", return_value=(0, 1)),
+                patch("publication.build", wraps=build) as render,
+            ):
+                result = publish_show(
+                    self.lib,
+                    project,
+                    project_sequence(self.lib, project),
+                    self.root,
+                    live.copy(),
+                    replace=bool(live),
+                    display_name="Fan",
+                    expected_state=(0, 1) if live else None,
+                    reviewed_keep=keep,
+                )
+                self.assertEqual(up.call_count, sent)
+                self.assertEqual(render.call_count, sent)
+                self.assertEqual(result[0], live)
+                self.assertEqual(len(live), len(project["items"]))
+
+        doc = deepcopy(self.project)
+        doc["items"][0][1][3] = 0
+        run(doc, 0, 3)
+        initial = live.copy()
+        record = publication_path(self.lib, live[0][1]).with_suffix(".playlist.json")
+        legacy = read_json(record)
+        legacy.pop("inputs_v1")
+        write_json(record, legacy)
+        doc["items"].append([self.paths[0], [3.0, 0.0, 0.0, 0.0], None])
+        run(doc, 3, 1)
+        self.assertEqual(live[:3], initial)
+        run(doc, 4, 0)
+        doc["items"][2][1][0] = 7
+        run(doc, 2, 2)
+        self.assertEqual(live[:2], initial[:2])
+        doc["items"].pop()
+        run(doc, 3, 0)
+        Image.new("RGB", (72, 72), "yellow").save(self.paths[1])
+        run(doc, 1, 2)
+        self.assertEqual(publish_inputs(self.lib, doc, live[::-1], "Fan")[0], 0)
+        doc["items"][0][1][3] = 0.5
+        run(doc, 0, 3)
+        doc["items"][1][1][0] = 9
+        self.assertEqual(publish_inputs(self.lib, doc, live, "Fan")[0], 0)
+        with (
+            patch("publication.upload") as up,
+            self.assertRaisesRegex(ValueError, "changed since review"),
+        ):
+            publish_show(
+                self.lib,
+                doc,
+                project_sequence(self.lib, doc),
+                self.root,
+                live.copy(),
+                replace=True,
+                display_name="Fan",
+                expected_state=(0, 1),
+                reviewed_keep=2,
+            )
+        up.assert_not_called()
+
+    def test_trim_protects_first_files(self):
+        from transfer import trim_playlist
+        from display import packet
+
+        live = [(n, f"{i:08}".encode(), 4) for i, n in enumerate("ABCD")]
+        with patch("transfer.Display") as device:
+            fan = device.return_value.__enter__.return_value
+            fan.params = bytearray(76)
+            struct.pack_into("<HHH", fan.params, 70, 638, 672, 672)
+            fan.playback.return_value = (0, 1)
+            fan.receive.return_value = b"\x00"
+            fan.playlist.side_effect = [live[::-1], live, live, live[:3], live[:2]]
+            with self.assertRaisesRegex(ValueError, "playlist changed"):
+                trim_playlist(live, (0, 1), 2, lambda *_: None)
+            fan.s.sendall.assert_not_called()
+            self.assertEqual(trim_playlist(live, (0, 1), 2, lambda *_: None), live[:2])
+            self.assertEqual(
+                [args[0][0] for args in fan.s.sendall.call_args_list],
+                [packet(50, bytes([0, i])) for i in (4, 3)],
+            )

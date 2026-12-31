@@ -2330,6 +2330,93 @@ class Controls(unittest.TestCase):
             QTest.mouseRelease(view, Qt.LeftButton, pos=view.points[2].toPoint())
             self.assertEqual(view.values[0], 1)
 
+    def test_publish_connects_before_confirmation(self):
+        w = self.w
+        path = self.folder / "art.png"
+        Image.new("RGB", (40,40), "red").save(path)
+        w.insert([str(path)])
+        w.title.setText("Original")
+        entries = [("Live", b"12345678", 10)]
+        session = network.ManualSession()
+        session.stdout = io.StringIO("ready\n")
+        with (patch("studio.WINDOWS", False),
+              patch("studio.subprocess.Popen", return_value=session) as launch,
+              patch("studio.select.select", return_value=([session.stdout], [], [])),
+              patch("studio.playlist", return_value=(entries, (1, 1))) as playlist,
+              patch("studio.live_backup", return_value=(None, None, 0)),
+              patch.object(w, "start_monitor"),
+              patch.object(w, "confirm_removal", return_value=False) as confirm,
+              patch("studio.publish_show") as send):
+            w.copy_up.click()
+            self.assertTrue(w.connecting)
+            self.assertFalse(w.copy_up.isEnabled())
+            self.assertFalse(w.selector.isEnabled())
+            w.publish()
+            w.title.setText("Changed while connecting")
+            for _ in range(80):
+                if confirm.called:
+                    break
+                wait(25)
+            launch.assert_called_once()
+            self.assertIn(w.profile["wifi"], launch.call_args.args[0])
+            playlist.assert_called_once()
+            self.assertEqual(confirm.call_args.args[2], "Original")
+            send.assert_not_called()
+            self.assertIsNone(w.pending_publish)
+            self.assertTrue(w.copy_up.isEnabled())
+            self.assertTrue(w.connected)
+
+    def test_failed_publish_connection_does_not_resume(self):
+        w = self.w
+        session = network.ManualSession()
+        session.stdout = io.StringIO("Display not visible\n")
+        session.poll = Mock(return_value=1)
+        with (patch("studio.WINDOWS", False),
+              patch("studio.subprocess.Popen", return_value=session) as launch,
+              patch("studio.select.select", return_value=([session.stdout], [], [])),
+              patch("studio.playlist") as playlist, patch("studio.publish_show") as send):
+            w.publish()
+            launch.assert_not_called()
+            w.publish("Saved.spinshow")
+            wait(250)
+            self.assertIsNone(w.pending_publish)
+            self.assertIsNone(w.publish_stage)
+            self.assertTrue(w.copy_up.isEnabled())
+            self.assertIn("Display not visible", w.status.text())
+            playlist.assert_not_called()
+            send.assert_not_called()
+
+    def test_publish_reuses_connection_and_retries_lost_wifi_once(self):
+        from display import WifiDisconnected
+        w = self.w
+        w.guard = network.ManualSession()
+        w.connecting = True
+        project = dict(w.project_data(), name="Library")
+        with (patch.object(w, "connect_fan") as connect,
+              patch("studio.load_saved", return_value=project),
+              patch("studio.playlist", return_value=([], None)) as playlist,
+              patch.object(w, "review_publish") as review):
+            w.publish("Saved.spinshow")
+            self.assertIsNotNone(w.pending_publish)
+            w.connecting = False
+            w.refresh()
+            wait(150)
+            connect.assert_not_called()
+            self.assertEqual(review.call_args.args[1]["name"], "Library")
+            review.reset_mock()
+            playlist.side_effect = WifiDisconnected("Wi-Fi disconnected")
+            def manual_connect():
+                w.guard = network.ManualSession()
+                w.refresh()
+            connect.side_effect = manual_connect
+            w.publish("Saved.spinshow")
+            wait(250)
+            connect.assert_called_once()
+            self.assertEqual(playlist.call_count, 3)
+            self.assertIsNone(w.pending_publish)
+            self.assertIsNone(w.publish_stage)
+            review.assert_not_called()
+
     def test_show_publish_ignores_selection(self):
         from preview_tree import CHAIN
         w = self.w

@@ -6,15 +6,13 @@
 
 ![SpinShow showing a fox with editable Pixelate and Dissolve effects, an eight-second Preview timeline](docs/workspace.png)
 
-## New in 0.1.5
+## New in 0.1.6
 
-Drag the dividers beside the preview to resize the left and right panels. Drag the divider above the timeline to make thumbnails larger. SpinShow remembers your layout. Double-click a divider to reset it or use **View → Reset Panel Sizes** to reset all three.
+- **Crop directly in Preview.** Drag a frame on a still image, hold Shift to preserve proportions or type exact pixel coordinates. Apply saves a PNG copy and keeps the original intact.
+- **Connect on Publish.** SpinShow uses the selected display and checks its live playlist before asking for confirmation. Windows users still join the fan’s Wi-Fi manually.
+- **Upload fewer clips.** The confirmation shows how many files SpinShow will keep, remove and upload. Appending one clip to 12 verified, unchanged clips can require just one upload. Changes earlier in a show can require rebuilding everything from the first difference onward.
 
-**File**, **Edit**, **View**, **Playback** and **Help** bring common commands together. Open **Help → About SpinShow** for the version, license, GitHub repository and update check.
-
-**History → Autosaves** lets you restore a previous timeline without leaving SpinShow. Autosave defaults to five minutes. Change it under **Edit → Settings → History**.
-
-[Restore an autosave](docs/GUIDE.md#show-folders-and-recovery) · [Resize the workspace](docs/GUIDE.md#resize-the-workspace) · [Desktop menus](docs/GUIDE.md#desktop-menus) · [Release notes](docs/RELEASES.md)
+[Crop an image](docs/GUIDE.md#crop-a-still-image) · [Publish changes](docs/GUIDE.md#publishing-changes) · [Release notes](docs/RELEASES.md)
 
 ## Choose a build
 

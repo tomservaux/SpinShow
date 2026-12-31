@@ -1,3 +1,23 @@
+# SpinShow 0.1.6
+
+[Download this release](https://github.com/tomservaux/SpinShow/releases/tag/v0.1.6) · [Setup](INSTALL.md) · [User guide](GUIDE.md)
+
+## Crop an image in Preview
+
+Select a still image in **Show** and click **Crop image** on the right toolbar. Drag a frame, move it or pull its edges. Hold Shift to match the source proportions when drawing or preserve the existing crop proportions when resizing. Enter source pixels for precise placement. Apply creates a new PNG. Esc cancels and Ctrl+Z undoes an applied crop. [See the illustrated steps](GUIDE.md#crop-a-still-image).
+
+## Publish changes
+
+Publish in Show or Show Library attempts to connect to the selected display if needed. Windows requires manual Wi-Fi selection. If connection fails, the request is canceled.
+
+Review **Keep**, **Remove** and **Upload** before approving. SpinShow compares the live file list with the locally saved publication and checks source media and rendering settings. Appending to an unchanged show can upload only the new clips. Trimming the end can require no uploads. Changes in the middle require replacing the rest of the playlist. A crossfade can change the preceding clip too.
+
+Keep your local show archives and per-display records. If SpinShow cannot verify the previous publication, it proposes a full replacement. [How verification works](GUIDE.md#publishing-changes).
+
+## Desktop integration
+
+The Linux launcher and application window use the bundled blue-and-gold SpinShow icon. The experimental Windows installer includes the same artwork and the updated guide.
+
 # SpinShow 0.1.5
 
 [Download this release](https://github.com/tomservaux/SpinShow/releases/tag/v0.1.5) · [Setup](INSTALL.md) · [User guide](GUIDE.md)

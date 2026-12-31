@@ -28,6 +28,7 @@ paths = {
     "Redo clip": "M5 12h14m-6-6 6 6-6 6",
     "Undo show": "M19 12H5m6-6-6 6 6 6",
     "Redo show": "M5 12h14m-6-6 6 6-6 6",
+    "Crop image": "M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14M10 14l11-11",
     "Remove image background": "M3 8V3h5M16 3h5v5M3 16v5h5M16 21h5v-5 M7 17l8-8 2 2-8 8zM6 6v5M3.5 8.5h5M14 4v3M12.5 5.5h3",
     "Edit layer": "M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4",
     "Center layer": "M12 2v6m0 8v6M2 12h6m8 0h6M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14",

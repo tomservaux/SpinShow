@@ -21,7 +21,7 @@ from network import CACHE, WINDOWS, ManualSession
 from preferences import Preferences, ShowSettings, request_name
 from shortcuts import EditorKeys
 from profiles import settings, selected, on_display
-from display import identify, clear_show
+from display import identify, clear_show, WifiDisconnected
 from library import reference, ref_key
 from library import Library, write_json
 from pathlib import Path
@@ -51,6 +51,7 @@ from publication import (
     save_live_backup,
     stored_cues,
     publish_show,
+    publish_inputs,
     project_sequence,
     active_publication,
 )
@@ -86,6 +87,8 @@ class Studio(QWidget):
         self.resize(1280, 860)
         self.busy = False
         self.publish_stage = None
+        self.pending_publish = None
+        self.reading_display = False
         self.online_job = False
         self.closing = False
         self.setAcceptDrops(True)
@@ -194,6 +197,8 @@ class Studio(QWidget):
         self.edit_button = button("Edit layer", self.edit_current, toolbar)
         self.animate_button = button("Clip animation", self.animate_selected, toolbar)
         self.animate_button.setToolTip("Add or edit animations and effects on the selected clip or layer")
+        self.crop_button = button("Crop image", lambda: self.layers.crop(), toolbar)
+        self.crop_button.setToolTip("Crop a still image • Keep the original file")
         self.background_button = button(
             "Remove image background", lambda: self.layers.cutout(), toolbar
         )
@@ -755,6 +760,7 @@ class Studio(QWidget):
             if self.save_config(dict(self.config, displays=displays)):
                 self.refresh()
                 return
+        self.cancel_pending_publish("Pairing canceled.")
         self.toggle_network()
 
     def schedule_save(self, *_):
@@ -1241,20 +1247,21 @@ class Studio(QWidget):
         self.device.setText("Connecting to " + self.profile["ssid"] + "…")
         self.clear_live.setEnabled(False)
         self.connected = False
-        self.guard = subprocess.Popen(
-            [
-                sys.executable,
-                str(Path(__file__).with_name("network.py")),
-                "--profile",
-                self.profile["wifi"],
-                self.profile["ssid"],
-            ],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-            stderr=open(CACHE / "network.log", "a"),
-        )
+        with open(CACHE / "network.log", "a") as log:
+            self.guard = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("network.py")),
+                    "--profile",
+                    self.profile["wifi"],
+                    self.profile["ssid"],
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                stderr=log,
+            )
         self.wait_network()
 
     def wait_network(self):
@@ -1262,7 +1269,7 @@ class Studio(QWidget):
         self.selector.setEnabled(False)
         self.device.setText("Connecting to " + self.profile["ssid"] + "…")
         guard = self.guard
-        QTimer.singleShot(100, lambda: self.poll_network(guard))
+        QTimer.singleShot(100, self, lambda: self.poll_network(guard))
 
     def toggle_network(self):
         if self.sending or self.live or self.online_job:
@@ -1350,6 +1357,7 @@ class Studio(QWidget):
         if self.online_job or self.closing:
             return
         self.online_job = True
+        self.reading_display = fn is playlist or fn is identify
         if publish_stage:
             self.set_publish_stage(publish_stage)
             if publish_stage == "upload":
@@ -1373,6 +1381,7 @@ class Studio(QWidget):
 
         def done():
             self.online_job = False
+            self.reading_display = False
             uploading = publish_stage == "upload"
             if publish_stage:
                 self.set_publish_stage(None)
@@ -1409,6 +1418,12 @@ class Studio(QWidget):
             )
             if job.error is None and not self.closing:
                 callback(job.result)
+                if fn is playlist and self.pending_publish:
+                    self.continue_publish()
+            elif job.error and self.pending_publish:
+                self.cancel_pending_publish(job.error)
+            elif job.error and publish_stage == "check":
+                self.status.setText("Publish stopped • " + job.error)
             self.clear_live.setEnabled(
                 self.connected and bool(self.entries) and not self.online_job
             )
@@ -1669,6 +1684,7 @@ class Studio(QWidget):
             "Edit",
         )
         edit.setEnabled(layer >= 0)
+        self.layers.crop_action(menu)
         if target is self.view and self.layers.multiple:
             self.layers.group_actions(menu)
         if target is self.view and not self.layers.multiple:
@@ -1796,6 +1812,7 @@ class Studio(QWidget):
         ]
 
     def selected(self, *_):
+        self.layers.cancel_crop()
         it = self.items.currentItem()
         if it and it.data(Qt.UserRole + 1):
             for b, x in zip(self.timing, it.data(Qt.UserRole + 1)):
@@ -1958,6 +1975,7 @@ class Studio(QWidget):
         self.primary.setEnabled(not self.live and not self.sending)
 
     def toggle_play(self):
+        self.layers.cancel_crop()
         if self.live or self.sending:
             return
         if self.stream:
@@ -2227,15 +2245,16 @@ class Studio(QWidget):
         self.device.setText(f"{percent}%   •   {stage}   •   {self.display_name()}")
 
     def publish(self, path=None):
-        if (
-            self.online_job
-            or self.live
-            or self.sending
-            or not self.connected
-            or not self.guard
-            or self.guard.poll() is not None
-        ):
-            self.status.setText("Connect and wait for the MS52 to finish first.")
+        if self.layers.crop_editor is not None and not path:
+            self.status.setText("Apply or cancel the crop before publishing.")
+            return
+        if self.closing or self.publish_stage or self.live or self.sending:
+            return
+        if not self.profile:
+            self.status.setText("Add a display in Settings before publishing.")
+            return
+        if (self.online_job and not self.reading_display) or not self.toggle.isEnabled():
+            self.status.setText("Wait for the current display operation to finish.")
             return
         # Capture all editable data now, before the first asynchronous check.
         # The worker never reads the live Qt tree or the user's later edits.
@@ -2245,6 +2264,65 @@ class Studio(QWidget):
                 self.status.setText("Choose a nonempty show of up to ten minutes.")
                 return
             self.save_working()
+        request = (self.profile["wifi"], snapshot, path)
+        if self.connecting or self.reading_display:
+            self.queue_publish(request)
+        elif not self.guard or self.guard.poll() is not None:
+            self.queue_publish(request)
+            self.connect_for_publish()
+        elif not self.profile["serial"]:
+            self.queue_publish(request)
+            self.refresh()
+        else:
+            self.check_publish(request, reconnect=True)
+
+    def queue_publish(self, request):
+        self.pending_publish = request
+        self.set_publish_stage("connect")
+        self.clear_live.setEnabled(False)
+        self.status.setText(f"Connecting to {self.display_name()} before publishing…")
+
+    def cancel_pending_publish(self, reason):
+        if self.pending_publish:
+            self.pending_publish = None
+            self.set_publish_stage(None)
+            self.status.setText("Publish stopped • " + reason)
+
+    def connect_for_publish(self):
+        if self.closing or not self.pending_publish:
+            return
+        if not self.profile or self.profile["wifi"] != self.pending_publish[0]:
+            self.cancel_pending_publish("The selected display changed.")
+            return
+        try:
+            self.connect_fan()
+        except OSError as exc:
+            self.toggle.setText("Connect to fan")
+            self.cancel_pending_publish(str(exc))
+
+    def continue_publish(self):
+        request = self.pending_publish
+        if not request or self.closing:
+            return
+        if (not self.profile or self.profile["wifi"] != request[0]
+                or not self.profile["serial"] or not self.guard or self.guard.poll() is not None):
+            self.cancel_pending_publish("Display connection unavailable.")
+            return
+        self.pending_publish = None
+        self.check_publish(request, reconnect=False)
+
+    def reconnect_for_publish(self, guard):
+        if self.closing or guard is not self.guard or not self.pending_publish:
+            return
+        if guard.poll() is None:
+            QTimer.singleShot(200, self, lambda: self.reconnect_for_publish(guard))
+        elif guard.returncode:
+            self.cancel_pending_publish("Check Wi-Fi before trying again.")
+        else:
+            self.connect_for_publish()
+
+    def check_publish(self, request, *, reconnect):
+        _, snapshot, path = request
         library = self.library
         display_name = self.display_name()
 
@@ -2254,14 +2332,36 @@ class Studio(QWidget):
                 project = load_saved(path, library)
                 validate(project)
                 project["name"] = str(project.get("name") or Path(path).stem)
-            result = playlist()
+            try:
+                result = playlist()
+            except WifiDisconnected:
+                if not reconnect:
+                    raise
+                return None
             backup = live_backup(library, *result, display_name) if result[0] else None
-            return result, project, backup
+            keep = 0
+            if result[0] and project.get("items"):
+                try:
+                    keep, _ = publish_inputs(library, project, result[0], display_name)
+                except FileNotFoundError:
+                    pass  # The review dialog lists missing local sources.
+            return result, project, backup, keep
+
+        def checked(data):
+            if data is None:
+                # Only retry a lost Wi-Fi session before any changes are approved.
+                self.queue_publish(request)
+                self.connected = False
+                self.leave()
+                self.reconnect_for_publish(self.guard)
+            else:
+                self.status.setText("Live playlist checked")
+                self.review_publish(*data)
 
         self.publish_timeout.stop()
         self.publish_bar.hide()
         self.online(
-            prepare, lambda data: self.review_publish(*data),
+            prepare, checked,
             "Checking the current live show…", publish_stage="check",
         )
 
@@ -2344,27 +2444,33 @@ class Studio(QWidget):
             clearing=True,
         )
 
-    def confirm_removal(self, entries, note, publish_name=None, duration=None, count=None):
+    def confirm_removal(self, entries, note, publish_name=None, duration=None, count=None, *, keep=0):
         box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Replace live show" if publish_name else "Clear show")
+        removed = len(entries) - keep
+        target = f"{self.display_name()} ({self.profile['serial']})"
+        box.setIcon(QMessageBox.Warning if removed else QMessageBox.Question)
+        box.setWindowTitle("Publish show" if publish_name else "Clear show")
         box.setTextFormat(Qt.PlainText)
-        box.setText(
-            f"Stop the current show and permanently remove all {len(entries)} files from {self.display_name()} ({self.profile['serial']})?"
-        )
-        detail = "This cannot be undone. Files on this PC will be kept."
         if publish_name:
-            detail += f"\n\nSpinShow will save any unsaved shows locally and prepare all {count} clips in the entire show “{publish_name}” ({duration:g} s). It will then clear the display and upload the clips in order. A failed transfer could leave an empty or partial playlist."
+            box.setText(f"Publish “{publish_name}” ({duration:g} s) to {target}?")
+            detail = f"Keep {keep}  •  Remove {removed}  •  Upload {count - keep}"
+            if keep == count == len(entries):
+                detail += "\n\nThe live files already match. Playback will restart at the first clip."
+            elif removed:
+                detail += "\n\nSpinShow saves the outgoing show locally and prepares the new files first. Removal is permanent. An interrupted transfer can leave an incomplete or empty playlist."
+            else:
+                detail += "\n\nSpinShow will append the new clips and start playback from the first clip."
+        else:
+            box.setText(f"Stop the current show and permanently remove all {len(entries)} files from {target}?")
+            detail = "This cannot be undone. Files on this PC will be kept."
         box.setInformativeText(detail + note)
-        box.setDetailedText(
-            "\n".join(
-                f"{i}. {title} ({seconds}s)"
-                for i, (title, _, seconds) in enumerate(entries, 1)
-            )
-        )
+        box.setDetailedText("\n".join(
+            f"{'Keep' if i <= keep else 'Remove'} • {i}. {title} ({seconds}s)"
+            for i, (title, _, seconds) in enumerate(entries, 1)
+        ))
         yes = box.addButton(
-            "Clear and publish" if publish_name else "Clear show",
-            QMessageBox.DestructiveRole,
+            "Publish" if publish_name else "Clear show",
+            QMessageBox.DestructiveRole if removed else QMessageBox.AcceptRole,
         )
         return self.trash.confirm(box, yes, None if publish_name else "live")
 
@@ -2415,7 +2521,7 @@ class Studio(QWidget):
             note += f"\n{missing_count} files have no local media. Saving the playlist alone cannot restore these files."
         return note
 
-    def review_publish(self, result, snapshot=None, backup=None):
+    def review_publish(self, result, snapshot=None, backup=None, keep=0):
         entries, state = result
         self.found(result)
         # Selection limits local playback only. Publish always reads the full document.
@@ -2457,7 +2563,7 @@ class Studio(QWidget):
         name = project["name"].strip() or "My show"
         name = name.encode()[:86].decode(errors="ignore").strip()
         if entries:
-            if not self.confirm_removal(entries, note, name, duration, len(items)):
+            if not self.confirm_removal(entries, note, name, duration, len(items), keep=keep):
                 return
         else:
             box = QMessageBox(self)
@@ -2495,6 +2601,7 @@ class Studio(QWidget):
                 progress=report,
                 expected_state=state,
                 replace=bool(entries),
+                reviewed_keep=keep,
                 display_name=display_name,
             ),
             lambda result: self.found(result, started=True),
@@ -2822,19 +2929,21 @@ class Studio(QWidget):
             self.observe(state, time.monotonic(), True, started)
 
     def poll_network(self, guard):
-        if guard is not self.guard:
+        if guard is not self.guard or self.closing:
             return
         if self.guard.stdin.closed:
+            self.cancel_pending_publish("Connection closed.")
             return
         if not select.select([self.guard.stdout], [], [], 0)[0]:
-            QTimer.singleShot(200, lambda: self.poll_network(guard))
+            QTimer.singleShot(200, self, lambda: self.poll_network(guard))
             return
         self.connecting = False
-        self.selector.setEnabled(True)
+        self.selector.setEnabled(not self.pending_publish)
         line = self.guard.stdout.readline().strip()
         if line == "ready":
             self.refresh()
         else:
+            self.cancel_pending_publish(line or "Wi-Fi connection failed.")
             self.toggle.setEnabled(False)
             self.selector.setEnabled(False)
             self.device.setText(line or "Wi-Fi connection failed.")
@@ -2856,9 +2965,10 @@ class Studio(QWidget):
             )
 
     def refresh(self):
-        if self.closing or self.connecting or not self.toggle.isEnabled():
+        if self.closing or self.connecting or (not self.toggle.isEnabled() and not self.pending_publish):
             return
         if not self.guard or self.guard.stdin.closed or self.guard.poll() is not None:
+            self.cancel_pending_publish("Connection closed.")
             self.device.setText("Click Connect to fan first.")
             return
         self.device.setText(
@@ -2868,6 +2978,9 @@ class Studio(QWidget):
         )
         if not self.profile["serial"]:
             self.online(identify, self.pair, "Checking display identity…")
+            return
+        if self.pending_publish:
+            self.continue_publish()
             return
         self.online(playlist, self.found, "Reading the MS52 playlist…")
 
@@ -2881,7 +2994,7 @@ if __name__ == "__main__":
     from PySide6.QtGui import QIcon
 
     app = QApplication(sys.argv)
-    app.setWindowIcon(QIcon(str(Path(__file__).with_name("spinshow.svg"))))
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("spinshow.png"))))
     app.setApplicationDisplayName("SpinShow")
     app.setDesktopFileName("spinshow")
     w = Studio()

@@ -311,6 +311,7 @@ class LayerPanel(QWidget):
             and Path(self.w.library.local_source(stack[i][0])).suffix.lower() in STILLS
         )
         self.w.background_button.setEnabled(can_cut and self.isEnabled())
+        self.w.crop_button.setEnabled(self.crop_index(stack) is not None and self.isEnabled())
         effect = self.animation
         branch = effect >= 0
         self.minus.setText("Remove animation" if branch else "Remove layer")
@@ -483,6 +484,7 @@ class LayerPanel(QWidget):
             self.list.fx.change(node, node.effect + step if step else None)
 
     def changed(self, *_):
+        self.cancel_crop()
         self.buttons()
         w = self.w
         if w.live or w.sending:
@@ -622,6 +624,7 @@ class LayerPanel(QWidget):
             menu.addSeparator()
             menu.addAction("Select all layers", self.select_all)
             menu.addAction("Edit layer", self.w.edit_current)
+            self.crop_action(menu)
             menu.addAction("Rename", self.list.menu_rename)
             self.list.fx.paste_action(menu, self.list.currentItem())
             self.add_motion_action(menu)
@@ -710,6 +713,77 @@ class LayerPanel(QWidget):
                 self.append([dlg.path], dlg.settings())
         dlg.timer.stop()
         dlg.deleteLater()
+
+    def crop_index(self, stack):
+        if self.multiple or self.index < -1 or self.animation >= 0:
+            return None
+        index = 0 if len(stack) == 1 else self.index
+        if 0 <= index < len(stack) and not stack[index][2]:
+            source = self.w.library.local_source(stack[index][0])
+            if Path(source).suffix.lower() in STILLS:
+                return index
+        return None
+
+    def crop_action(self, menu):
+        if self.crop_index(rows(self.w.items.currentItem())) is not None:
+            menu.addAction(icon("Crop image"), "Crop image…", self.crop)
+
+    crop_editor = None
+
+    def cancel_crop(self):
+        if self.crop_editor is not None:
+            self.crop_editor.reject()
+
+    def crop(self):
+        from image_crop import CropDialog
+        from PIL import Image
+
+        w = self.w
+        if self.crop_editor is not None:
+            self.cancel_crop()
+            return
+        item = w.items.currentItem()
+        stack = rows(item)
+        index = self.crop_index(stack)
+        if index is None or w.live or w.sending or w.scrub_track:
+            return
+        source = Path(w.library.local_source(stack[index][0]))
+        w.stop()
+        try:
+            editor = CropDialog(w.view, source)
+        except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            w.status.setText(f"Cannot crop image • {exc}")
+            return
+
+        def finished(accepted):
+            self.crop_editor = None
+            w.view.layout().removeWidget(editor)
+            editor.deleteLater()
+            w.crop_button.setToolTip("Crop a still image • Keep the original file")
+            if not accepted or editor.canvas.box == editor.canvas.full:
+                return
+            if w.items.currentItem() is not item or rows(item) != stack or w.live or w.sending:
+                w.status.setText("Layer changed • Crop canceled")
+                return
+            try:
+                folder = w.store.directory(w.project_data()) / "Clips"
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / f"{source.stem[:40]} crop {uuid4().hex}.png"
+                result = editor.result_image()
+                result.save(path)
+                w.keys.record()
+                stack[index][0] = str(path)
+                self.write(stack, index)
+                w.keys.record()
+                w.view.setFocus()
+                w.status.setText(f"Cropped to {result.width} × {result.height} px • Ctrl+Z to undo")
+            except OSError as exc:
+                w.status.setText(f"Could not save crop • {exc}")
+
+        editor.finished.connect(finished)
+        self.crop_editor = editor
+        editor.mount()
+        w.crop_button.setToolTip("Cancel crop • Esc")
 
     def cutout(self):
         w = self.w

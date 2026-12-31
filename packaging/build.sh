@@ -14,7 +14,7 @@ bash "$work/install.sh"
 exit
 __SPINSHOW_ARCHIVE__
 HEADER
-tar -czf - -- *.py *.svg *.qss *.ttf emoji.json requirements.txt LICENSE Emoji*LICENSE NOTICE.md README.md install.sh uninstall.sh docs/*.md docs/*.gif docs/*.png examples/Ember.spinclip >> "$output"
+tar -czf - -- *.py spinshow.png *.svg *.qss *.ttf emoji.json requirements.txt LICENSE Emoji*LICENSE NOTICE.md README.md install.sh uninstall.sh docs/*.md docs/*.gif docs/*.png examples/Ember.spinclip >> "$output"
 chmod +x "$output"
 if [[ "$*" != "--linux-only" ]]; then
     makensis -V2 packaging/windows.nsi

@@ -16,7 +16,8 @@ from composition import (
     sources as layer_sources,
     STILLS,
 )
-from transfer import upload, prepare
+from transfer import upload, prepare, trim_playlist
+from incremental import titles, signatures, prior_signatures
 
 
 def stored_cues(items, entries, device=DEVICE):
@@ -55,6 +56,23 @@ def project_sequence(library, saved):
     ]
 
 
+def publish_inputs(library, project, entries, display_name, *, names=None):
+    stamps = signatures(project, display_name, lambda name: Path(library.local_source(name)).open("rb"))
+    keep = 0
+    if entries:
+        path = publication_path(library, entries[0][1])
+        record = read_json(path.with_suffix(".playlist.json"))
+        previous = prior_signatures(record, read_json(path), listing(entries))
+        # A single-clip publication uses the show name as its first file title.
+        # Preserve that name when more clips are appended to the same show.
+        for old, new, title, entry in zip(previous, stamps, names or titles(project), entries):
+            legacy_title = keep == 0 and len(stamps) > 1 and entry[0] == project["name"]
+            if old != new or (title != entry[0] and not legacy_title):
+                break
+            keep += 1
+    return keep, stamps
+
+
 def publish_show(
     library,
     project,
@@ -66,8 +84,9 @@ def publish_show(
     expected_state=None,
     replace=False,
     display_name="MS52",
+    reviewed_keep=None,
 ):
-    """Stage every individual file before changing the display."""
+    """Stage every changed file before changing the display."""
     if not 1 <= len(items) <= 255 or len(items) != len(project["items"]):
         raise ValueError("Publish between 1 and 255 clips.")
     if len(items) > 1 and entries and not replace:
@@ -104,13 +123,20 @@ def publish_show(
     count = len(clips)
     if total > 600:
         raise ValueError("Choose up to ten minutes.")
+    names = titles(project)
+    keep, stamps = publish_inputs(library, dict(saved, name=project["name"]),
+                                 entries if replace else [], display_name, names=names)
+    if reviewed_keep is not None and reviewed_keep != keep:
+        raise ValueError("Show changed since review. No files removed. Publish again.")
     scratch = Path(destination)
     with tempfile.TemporaryDirectory(
         dir=scratch if scratch.is_dir() else scratch.parent
     ) as temp:
         work = Path(temp)
-        renders = []
+        renders = {}
         for i, (source, start, duration, fi, fo, cross) in enumerate(clips):
+            if i < keep:
+                continue
             incoming = clips[i - 1][-1] if i else 0
             span = round(duration - incoming, 6)
             timing = sources[i]
@@ -138,27 +164,14 @@ def publish_show(
                     1 + int(28 * (i + min(1, n / frames)) / count), stage
                 ),
             )
-            original = project["items"][i][0]
-            label = (
-                original.split("/", 3)[-1]
-                if original.startswith("ms52://")
-                else Path(original).stem
-            )
-            if project.get("clip_data"):
-                label = project["clip_data"][i].get("clip") or label
-            title = project["name"] if count == 1 else f"{i + 1:03} {label}"
-            renders.append(
-                (
-                    path,
-                    span,
-                    title.encode()[:90].decode(errors="ignore").strip(),
-                    frames,
-                )
-            )
+            renders[i] = path, span, names[i], frames
 
-        staged = []
-        update(30, "Encoding display files")
-        for i, (path, span, title, frames) in enumerate(renders):
+        staged = {}
+        if keep:
+            update(29, f"Keeping {keep} verified clips")
+        if renders:
+            update(30, "Encoding display files")
+        for i, (path, span, title, frames) in renders.items():
             binary = work / f"{i}.frames"
             with binary.open("w+b") as stream:
                 header, kind = prepare(
@@ -176,9 +189,9 @@ def publish_show(
                         f"Encoding clip {i + 1}/{count}",
                     ),
                 )
-            staged.append((binary, header, kind))
+            staged[i] = binary, header, kind
 
-        total_bytes = sum(data.stat().st_size for data, _, _ in staged)
+        total_bytes = sum(data.stat().st_size for data, _, _ in staged.values())
         uploaded = 0
         after = entries.copy()
         start = 65 if replace and entries else 58
@@ -187,9 +200,11 @@ def publish_show(
         def removed(n, total):
             update(56 + 8 * n // total, f"Removing old files • {n}/{total}")
 
-        for i, (path, span, title, _) in enumerate(renders):
-            clearing = i == 0 and replace and bool(entries)
-            prefix = [] if clearing else after.copy()
+        if not renders:
+            after = trim_playlist(entries, expected_state, keep, removed)
+        for i, (path, span, title, _) in renders.items():
+            clearing = i == keep and replace and keep < len(entries)
+            prefix = after[:keep] if clearing else after.copy()
             label = f"Uploading clip {i + 1}/{count}"
 
             def stage(key, message):
@@ -205,7 +220,8 @@ def publish_show(
                 title,
                 prepared=True,
                 expected=after,
-                expected_state=expected_state if i == 0 else None,
+                expected_state=expected_state if i == keep else None,
+                keep=keep if clearing else 0,
                 removing=removed if clearing else None,
                 payload=staged[i],
                 required_bytes=total_bytes - uploaded + (count - i) * 512,
@@ -236,6 +252,7 @@ def publish_show(
             record.with_suffix(".playlist.json"),
             {
                 "files": listing(new),
+                "inputs_v1": stamps,
                 "archive": str(archive),
                 "display_name": display_name,
             },

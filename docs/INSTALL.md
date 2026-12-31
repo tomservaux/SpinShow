@@ -4,11 +4,13 @@
 
 Use the [latest GitHub release](https://github.com/tomservaux/SpinShow/releases/latest). Download the installer for your platform and **SHA256SUMS**. Finish setup while connected to the internet. Many fans provide Wi-Fi without internet access.
 
-## Upgrading to 0.1.5
+## Upgrading to 0.1.6
 
-Save open work before updating. Keep a backup of any shows you also use on an older installation. Version 0.1.5 reads earlier projects, but older versions may reject or omit nested groups, new Zoom settings or timed visual effects. Keep original media alongside working copies. A portable **.spinshow** save includes available source files.
+Save open work before updating. Keep a backup of any shows you also use on an older installation. Version 0.1.6 reads earlier projects, but older versions may reject or omit nested groups, new Zoom settings or timed visual effects. Keep original media alongside working copies. A portable **.spinshow** save includes available source files.
 
-After installing, open **Help → About SpinShow** and verify that it says **0.1.5**. To test the layout offline, right-click **History**, choose **Dock right** and drag the divider beside the preview. Use **View → Reset Panel Sizes** to return to the default widths and timeline height. Existing tab layouts gain default sizes on first use. **Edit → Settings → History** sets the autosave interval, initially five minutes. [Restore an autosave](GUIDE.md#show-folders-and-recovery) from the History tab.
+After installing, open **Help → About SpinShow** and verify that it says **0.1.6**. Open the bundled Ember example offline, select the fox layer and click the crop icon. The image should open directly in Preview. Press Esc to leave it unchanged.
+
+Keep the **Displays** folder and your saved shows when upgrading. SpinShow uses them to [verify existing clips](GUIDE.md#publishing-changes), including older publications with matching portable archives. If verification fails, review the full replacement counts before approving Publish.
 
 ## Linux
 

@@ -11,6 +11,10 @@ def packet(code, payload=b""):
     return b + crc(b)
 
 
+class WifiDisconnected(RuntimeError):
+    """The selected Wi-Fi is no longer active before the handshake."""
+
+
 class Display:
     def __init__(self, cancel=None, identify=False):
         self.profile = target.get()
@@ -30,7 +34,7 @@ class Display:
             if WINDOWS:
                 return self._open(windows_address())
             if current() != self.profile["wifi"]:
-                raise RuntimeError(
+                raise WifiDisconnected(
                     "Fan Wi-Fi disconnected. Use Connect to fan to reconnect."
                 )
             info = json.loads(
@@ -188,14 +192,16 @@ def playlist():
         return items, d.playback() if items else None
 
 
-def remove_entries(d, expected, report):
+def remove_entries(d, expected, report, *, keep=0):
     """Remove only reviewed entries in descending order. Never retry a deletion."""
     if not expected or len(expected) > 255:
         raise ValueError("Expected between 1 and 255 files.")
     if d.playlist() != expected:
         raise ValueError("Playlist changed. Review the files again.")
-    total = len(expected)
-    for number in range(total, 0, -1):
+    if not 0 <= keep <= len(expected):
+        raise ValueError("Invalid number of files to retain.")
+    total = len(expected) - keep
+    for number in range(len(expected), keep, -1):
         # MissYou playlist editor uses 0 and a one-based file number.
         d.s.sendall(packet(50, bytes([0, number])))
         response = d.receive(50, 30)
@@ -203,7 +209,7 @@ def remove_entries(d, expected, report):
             raise ValueError("File removal was not confirmed. Refresh the display.")
         if d.playlist() != expected[: number - 1]:
             raise ValueError("Unexpected playlist after removal. Refresh the display.")
-        report(total - number + 1, total)
+        report(len(expected) - number + 1, total)
 
 
 def clear_show(entries, report):

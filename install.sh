@@ -11,7 +11,7 @@ if [[ -e "$root/current" && ! -L "$root/current" ]]; then echo "Unexpected direc
 if [[ -e "$bin/spinshow" && ! -L "$bin/spinshow" ]]; then echo "Another spinshow command exists at $bin/spinshow" >&2; exit 1; fi
 stage=$(mktemp -d "$root/release.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-cp -- *.py *.svg *.qss *.ttf emoji.json requirements.txt LICENSE Emoji*LICENSE NOTICE.md README.md uninstall.sh "$stage/"
+cp -- *.py spinshow.png *.svg *.qss *.ttf emoji.json requirements.txt LICENSE Emoji*LICENSE NOTICE.md README.md uninstall.sh "$stage/"
 cp -R docs examples "$stage/"
 if command -v uv >/dev/null; then
     uv venv --python 3.13 "$stage/venv"
@@ -45,7 +45,7 @@ Type=Application
 Name=SpinShow
 Comment=Edit and publish shows for MS52 LED fans
 Exec="$bin/spinshow"
-Icon=$root/current/spinshow.svg
+Icon=$root/current/spinshow.png
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 Actions=Offline;
