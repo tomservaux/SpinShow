@@ -8,6 +8,13 @@ Use the [latest GitHub release](https://github.com/tomservaux/SpinShow/releases/
 
 Use an x86-64 desktop with a working Qt 6 graphics stack. For display control you also need NetworkManager, nmcli, iproute2 and a Wi-Fi adapter. The editor runs offline without a fan. Use an ordinary desktop account. Allow several GB for the environment, download cache and renders.
 
+On a minimal Ubuntu desktop, install Qt multimedia and graphics prerequisites before running setup. The VA-API libraries are needed even for software rendering.
+
+~~~bash
+sudo apt-get update
+sudo apt-get install libegl1 libxkbcommon0 libgl1 libxcb-cursor0 libpulse0 libva-drm2 libva2 fonts-noto-core
+~~~
+
 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) or CPython 3.13 with venv and pip. The installer prefers uv, which can provision Python 3.13. The fallback expects the command `python3.13`.
 2. From the folder containing both downloads, verify the installer and run it.
 

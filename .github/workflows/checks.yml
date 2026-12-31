@@ -23,9 +23,23 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libxkbcommon0 libgl1 libxcb-cursor0 libpulse0
+          sudo apt-get install -y libegl1 libxkbcommon0 libgl1 libxcb-cursor0 libpulse0 libva-drm2 libva2 fonts-noto-core
       - run: |
           python -m pip install --only-binary=:all: -r requirements.txt
       - run: python smoke.py
       - if: runner.os == 'Linux'
         run: python -m unittest -v
+      - if: runner.os == 'Windows'
+        name: Install the experimental Windows build
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed" }
+          New-Item -ItemType Directory -Path dist
+          & "C:\Program Files (x86)\NSIS\makensis.exe" /V2 packaging\windows.nsi
+          if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
+          py -3.13 --version
+          $proc = Start-Process -FilePath .\dist\SpinShow-Windows-x64-experimental.exe -ArgumentList '/S' -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw "Installer returned $($proc.ExitCode)" }
+          $root = "$env:LOCALAPPDATA\Programs\SpinShow"
+          & "$root\venv\Scripts\python.exe" -X utf8 "$root\smoke.py"
