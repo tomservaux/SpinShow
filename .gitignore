@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+build/
+dist/
+*.log
+*.spinshow
+*.spinclip
+!examples/Ember.spinclip
+.env*
+settings.json
+workspace.json
+*.onnx
+core

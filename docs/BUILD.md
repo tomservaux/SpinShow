@@ -1,0 +1,58 @@
+# Build and test
+
+Use Python 3.13. The desktop app uses PySide6, Pillow and the executable supplied by imageio-ffmpeg. The optional subject mask is downloaded by rembg when first used. No physical display or model weights are needed to run the automated tests.
+
+## Run the editor from source on Linux
+
+~~~bash
+git clone https://github.com/tomservaux/SpinShow.git
+cd SpinShow
+uv venv --python 3.13 .venv
+uv pip install -r requirements.txt
+.venv/bin/python studio.py --offline
+~~~
+
+With standard Python, use **python3.13 -m venv .venv** followed by **.venv/bin/python -m pip install -r requirements.txt** instead of the two uv commands.
+
+## Verify
+
+~~~bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python smoke.py
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v
+~~~
+
+The smoke check opens a temporary workspace and renders a frame from the packaged example. Linux unit tests use simulated hardware and temporary projects. They exercise the editor, rendering, archives, Wi-Fi restoration, display identity checks and publish safeguards. They do not verify a real display or Windows networking.
+
+## Build installers
+
+On Linux install Bash, GNU tar, gzip, coreutils and NSIS 3 with its Unicode plugins. From the repository root run the following commands.
+
+~~~bash
+bash packaging/build.sh
+(cd dist && sha256sum --check SHA256SUMS)
+~~~
+
+Use **bash packaging/build.sh --linux-only** to skip NSIS. Linux setup extracts to a temporary directory, installs dependencies into a new virtual environment, runs the offline smoke check and updates the menu launcher. Windows setup uses the py launcher and an isolated environment under the user's LocalAppData directory. Both require internet access.
+
+To build just the Windows installer in a Windows source checkout, create a dist directory and run **makensis packaging\windows.nsi** from the repository root. To test from source on Windows, use these PowerShell commands.
+
+~~~powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -X utf8 smoke.py
+.\.venv\Scripts\python.exe -X utf8 studio.py --offline
+~~~
+
+## Source map
+
+| Modules | Responsibilities |
+| --- | --- |
+| studio, docking, shortcuts, history | Workspace, editing commands and revisions |
+| layers, handles, colors, cutout, graphics | Layer and text editing, geometry and color tools |
+| clip_transform, motion, layer_filters, composition | Shared transform, filter and compositing logic |
+| timeline, scrub, previews | Sequencing, rendering and playback |
+| packages, showstore, library, show_archive | Portable projects, recovery and per-device caches |
+| network, profiles, discovery, display | Connection management, pairing, playlist and playback |
+| publication, transfer | Preflight, per-clip encoding, upload and verification |
+
+Please test changes against a temporary workspace. Keep real device profiles, original media, local logs and network identifiers out of commits.

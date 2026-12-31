@@ -1,0 +1,515 @@
+import unittest
+from unittest.mock import patch
+from threading import Event
+from display import live_show
+from timeline import plan
+from scrub import render_frame
+from PIL import Image
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from clip_transform import DEFAULT
+from motion import defaults
+
+
+class PlaybackTests(unittest.TestCase):
+    def test_status_burst(self):
+        import socket
+        from display import packet, Display, monitor_status
+
+        a, b = socket.socketpair()
+        with a, b:
+            fan = Display()
+            fan.s = a
+            stop = Event()
+            states = []
+            stream = packet(53, bytes([0, 1])) + packet(20) + packet(53, bytes([0, 2]))
+            fan.buf = stream[:5]
+            b.sendall(stream[5:])
+
+            def report(state, at):
+                states.append(state)
+                stop.set()
+
+            monitor_status(fan, stop, report)
+            self.assertEqual(states, [(0, 2)])
+
+    def test_animated_blocks(self):
+        from layer_filters import PIXELATE
+        import subprocess
+        from timeline import build
+        from imageio_ffmpeg import get_ffmpeg_exe
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "bars.png"
+            im = Image.new("RGB", (450, 450), "red")
+            im.paste("blue", (225, 0, 450, 450))
+            im.save(path)
+
+            def bars(start, end, mode):
+                return [
+                    (
+                        str(path),
+                        1.2,
+                        0,
+                        0,
+                        0,
+                        0,
+                        *DEFAULT,
+                        PIXELATE,
+                        start,
+                        mode,
+                        0.5,
+                        end,
+                    )
+                ]
+
+            def sample(items, t):
+                return (
+                    render_frame(items, plan(items)[0], t, True, "black")
+                    .pixelColor(320, 336)
+                    .blue()
+                )
+
+            for mode, t in [(1, 1), (2, 0.4), (3, 0.5)]:
+                self.assertGreater(sample(bars(1, 64, mode), t), 45)
+                self.assertLess(sample(bars(64, 1, mode), t), 10)
+            items = bars(1, 64, 3)
+            self.assertLess(sample(items, 1), 10)
+            out = Path(folder) / "pixel.mp4"
+            build(items, True, out)
+            for t in (0, 0.5, 1):
+                raw = subprocess.check_output(
+                    [
+                        get_ffmpeg_exe(),
+                        "-v",
+                        "error",
+                        "-ss",
+                        str(t),
+                        "-i",
+                        str(out),
+                        "-frames:v",
+                        "1",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-f",
+                        "rawvideo",
+                        "pipe:1",
+                    ]
+                )
+                actual = Image.frombytes("RGB", (672, 672), raw).getpixel((320, 336))[2]
+                self.assertLess(abs(actual - sample(items, t)), 20)
+
+    def test_dissolve_tracks_pixel_grid(self):
+        from layer_filters import filters, PIXELATE, DISSOLVE, MODES, PATTERNS
+        from imageio_ffmpeg import get_ffmpeg_exe
+        import subprocess
+
+        def frames(effects, skip, count):
+            vf = (
+                "format=rgba"
+                + filters(effects, 672, 2, 20, skip)
+                + ",format=rgba,alphaextract"
+            )
+            self.assertEqual(vf.count(",pixelize"), 1)
+            return subprocess.check_output(
+                [
+                    get_ffmpeg_exe(),
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=white:s=144x144:r=20",
+                    "-vf",
+                    vf,
+                    "-frames:v",
+                    str(count),
+                    "-pix_fmt",
+                    "gray",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ]
+            )
+
+        checker = tuple(PATTERNS).index("Checkerboard") * len(MODES)
+        dissolve = (DISSOLVE, 50, checker, 1, 3)
+        for start, end in [(24, 8), (8, 24)]:
+            stack = [(PIXELATE, start, 3, 0.4, end), dissolve]
+            data = frames(stack, 0, 17)
+            for i in range(17):
+                block = start + (end - start) * min(i, 16 - i) // 8
+                mask = data[i * 144**2 : (i + 1) * 144**2]
+                for y in (0, 15, 53, 143):
+                    self.assertEqual(
+                        mask[y * 144 : (y + 1) * 144],
+                        bytes(
+                            255 * ((x // block + y // block) % 2) for x in range(144)
+                        ),
+                    )
+                if i in (3, 8, 11):
+                    self.assertEqual(frames(stack, i, 1), mask)
+        fixed = frames([(PIXELATE, 18, 0, 0, 0), dissolve], 0, 1)
+        self.assertEqual(fixed[:36], bytes(18) + bytes([255]) * 18)
+
+    def test_removal_patterns(self):
+        from layer_filters import PATTERNS, MODES, DISSOLVE
+        from handles import read_image
+        from motion import valid_motion
+
+        with TemporaryDirectory() as folder:
+            path = str(Path(folder) / "test.png")
+            Image.new("RGBA", (144, 144), "white").save(path)
+            seen = set()
+            for i, name in enumerate(PATTERNS):
+                settings = (DISSOLVE, 50, i * len(MODES), 1, 6)
+                self.assertTrue(valid_motion(settings))
+                image = read_image(path, 0, settings, 144, 1)
+                mask = tuple(
+                    image.pixelColor(x, y).alpha()
+                    for x in range(3, 144, 6)
+                    for y in range(3, 144, 6)
+                )
+                self.assertEqual(set(mask), {0, 255}, name)
+                if name == "Clock":
+                    # A half-turn covers exactly the same half as Wipe left.
+                    quarter = read_image(
+                        path, 0, (DISSOLVE, 25, i * len(MODES), 1, 6), 144, 1
+                    )
+                    self.assertEqual(quarter.pixelColor(100, 25).alpha(), 0)
+                    self.assertEqual(quarter.pixelColor(100, 110).alpha(), 255)
+                else:
+                    self.assertFalse(mask in seen, name)
+                seen.add(mask)
+                if name == "Checkerboard":
+                    self.assertEqual(mask[:4], (0, 255, 0, 255))
+                if name == "Explode":
+                    self.assertEqual(image.pixelColor(72, 72).alpha(), 0)
+                    self.assertEqual(image.pixelColor(0, 0).alpha(), 255)
+            self.assertFalse(
+                valid_motion((DISSOLVE, 50, len(PATTERNS) * len(MODES), 1, 6))
+            )
+
+    def test_layer_filters(self):
+        from layer_filters import FILTERS, DISSOLVE, PIXELATE
+        from handles import read_image
+        from motion import defaults
+
+        with TemporaryDirectory() as folder:
+            path = str(Path(folder) / "image.png")
+            im = Image.new("RGBA", (450, 450), "red")
+            im.paste("blue", (225, 0, 450, 450))
+            im.paste((0, 0, 0, 0), (0, 0, 30, 30))
+            im.save(path)
+            for k in FILTERS:
+                image = read_image(path, 0, defaults(k), 450, 3)
+                self.assertEqual(image.pixelColor(0, 0).alpha(), 0)
+            for size in [4, 32]:
+                dissolved = read_image(path, 0, (DISSOLVE, 50, 0, 1, size), 450, 3)
+                edges = [
+                    x
+                    for x in range(1, 450)
+                    if dissolved.pixelColor(x, 160).alpha()
+                    != dissolved.pixelColor(x - 1, 160).alpha()
+                ]
+                self.assertTrue(edges)
+                self.assertTrue(all(x % size == 0 for x in edges))
+                mosaic = read_image(path, 0, (PIXELATE, size, 0, 0, 0), 450, 3)
+                self.assertEqual(
+                    mosaic.pixelColor(224, 150), mosaic.pixelColor(224 + size - 1, 150)
+                )
+                self.assertNotEqual(
+                    mosaic.pixelColor(224, 150), mosaic.pixelColor(224 + size, 150)
+                )
+            items = [(path, 3, 0, 0, 0, 0, *DEFAULT, *defaults(DISSOLVE))]
+            for t, expected in ((0, False), (1, True), (2.95, False)):
+                frame = render_frame(items, plan(items)[0], t, True, "black")
+                self.assertEqual(frame.pixelColor(230, 300).red() > 200, expected)
+
+    def test_transparency_and_motion_stack(self):
+        from motion import ROTATE, defaults
+        from timeline import build
+        from composition import sequence_item
+        from imageio_ffmpeg import get_ffmpeg_exe
+        import subprocess
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "stripe.png"
+            Image.new("RGB", (120, 40), "red").save(path)
+            times = [
+                2,
+                0,
+                0,
+                0,
+                0,
+                *DEFAULT,
+                *defaults(1),
+                *defaults(ROTATE),
+                *defaults(3),
+            ]
+            for extra in ([], [[str(path), [0, 0.2, 0, 0, 0, 0, 0], None]]):
+                items = [sequence_item(str(path), times, extra, "clear")]
+                frame = render_frame(items, plan(items)[0], 1, True, "black")
+                self.assertGreater(frame.pixelColor(410, 70).red(), 200)
+                self.assertLess(frame.pixelColor(300, 70).red(), 80)
+                self.assertNotEqual(frame.pixelColor(5, 10), frame.pixelColor(22, 10))
+            items = [sequence_item(str(path), times, [], "#000000")]
+            self.assertLess(
+                render_frame(items, plan(items)[0], 1, True, "clear")
+                .pixelColor(5, 10)
+                .red(),
+                5,
+            )
+            out = Path(folder) / "render.mp4"
+            build(
+                [sequence_item(str(path), times, [], "clear")],
+                True,
+                out,
+                padding="clear",
+            )
+            raw = subprocess.check_output(
+                [
+                    get_ffmpeg_exe(),
+                    "-v",
+                    "error",
+                    "-ss",
+                    "1",
+                    "-i",
+                    str(out),
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ]
+            )
+            im = Image.frombytes("RGB", (672, 672), raw)
+            self.assertLess(max(im.getpixel((22, 10))), 6)
+            self.assertGreater(im.getpixel((410, 70))[0], 200)
+
+    def test_spiral_and_rotation_render(self):
+        import subprocess
+        from imageio_ffmpeg import get_ffmpeg_exe
+        from timeline import build
+        from motion import SPIRAL_BOTH
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "source.png"
+            im = Image.new("RGB", (80, 80), "red")
+            im.paste("blue", (40, 0, 80, 80))
+            im.save(path)
+
+            def clip(rpm):
+                return [
+                    (str(path), 4, 0, 0, 0, 0, *DEFAULT, SPIRAL_BOTH, 1, 1, 100, rpm)
+                ]
+
+            def frame(t, rpm=15):
+                items = clip(rpm)
+                return render_frame(items, plan(items)[0], t, True, "black")
+
+            for t in (0, 3.95):
+                self.assertLess(frame(t).pixelColor(336, 336).value(), 20)
+            self.assertGreater(frame(1).pixelColor(336, 250).red(), 200)
+            self.assertGreater(frame(1, 0).pixelColor(250, 336).red(), 200)
+            out = Path(folder) / "out.mp4"
+            build(clip(15), True, out)
+            raw = subprocess.check_output(
+                [
+                    get_ffmpeg_exe(),
+                    "-v",
+                    "error",
+                    "-ss",
+                    "0.5",
+                    "-i",
+                    str(out),
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ]
+            )
+            actual = Image.frombytes("RGB", (672, 672), raw)
+            expected = frame(0.5)
+            for x, y in [(50, 336), (230, 336), (346, 336), (510, 336)]:
+                for a, b in zip(
+                    actual.getpixel((x, y)), expected.pixelColor(x, y).getRgb()
+                ):
+                    self.assertLess(abs(a - b), 25)
+
+    def test_live_starts_first_cue_at_zero(self):
+        entries = [("first", b"00000001", 10), ("second", b"00000002", 10)]
+        stop = Event()
+        progress = []
+
+        def start(t, n, index):
+            progress.append((t, n, index))
+            stop.set()
+
+        with patch("display.Display") as device:
+            fan = device.return_value.__enter__.return_value
+            fan.playlist.return_value = entries
+            fan.playback.return_value = (0, 1)
+            live_show(entries, [(entries[1][1], 10)], stop, start)
+            self.assertEqual(progress, [(0, 2, 0)])
+            self.assertEqual(fan.set_playback.call_args_list[0].args, (1, 2))
+            self.assertEqual(fan.set_playback.call_args_list[-1].args, (1, 1))
+
+    def test_scrub_crossfade(self):
+        with TemporaryDirectory() as folder:
+            paths = [str(Path(folder) / f"{color}.png") for color in ("red", "blue")]
+            for path, color in zip(paths, ("red", "blue")):
+                Image.new("RGB", (160, 160), color).save(path)
+            items = [
+                (paths[0], 2, 1, 0, 1, 0, *DEFAULT, *defaults(1)),
+                (paths[1], 2, 0, 0, 0),
+            ]
+            clips, total = plan(items)
+            for t, red, blue in [(0.5, 127, 0), (1.5, 127, 127), (total, 0, 255)]:
+                c = render_frame(items, clips, t, True, "black").pixelColor(336, 336)
+                self.assertAlmostEqual(c.red(), red, delta=4)
+                self.assertAlmostEqual(c.blue(), blue, delta=4)
+
+    def test_jump_during_show(self):
+        from queue import SimpleQueue
+
+        queue = SimpleQueue()
+        entries = [(str(n), bytes([n]) * 8, 10) for n in (1, 2, 3)]
+        stop = Event()
+        trace = []
+
+        def jump(t, n, index):
+            trace.append((t, n, index))
+            if index == 0:
+                queue.put(2)
+            else:
+                stop.set()
+
+        with patch("display.Display") as device:
+            device.return_value.__enter__.return_value.playlist.return_value = entries
+            device.return_value.__enter__.return_value.playback.return_value = (0, 1)
+            live_show(entries, [(k, d) for _, k, d in entries], stop, jump, queue)
+        self.assertEqual(trace, [(0, 1, 0), (20, 3, 2)])
+
+    def test_test_live_restores_prior_loop(self):
+        entries = [("old", b"00000001", 10), ("published", b"00000002", 45)]
+        stop = Event()
+        with patch("display.Display") as device:
+            fan = device.return_value.__enter__.return_value
+            fan.playlist.return_value = entries
+            fan.playback.return_value = (1, 2)
+            result = live_show(
+                entries, [(entries[0][1], 5)], stop, lambda *_: stop.set()
+            )
+            self.assertEqual(result, (entries, (1, 2)))
+            self.assertEqual(fan.set_playback.call_args_list[-1].args, (2, 2))
+
+    def test_no_test_writes(self):
+        from publication import stored_cues
+
+        entries = [("A", b"12345678", 10)]
+        path = "ms52://3132333435363738/A"
+        plain = (path, 4, 0, 0, 0)
+        with patch("publication.upload") as upload:
+            self.assertEqual(stored_cues([plain], entries), [(b"12345678", 4)])
+            for changed in [
+                ("file.png", 3, 0, 0, 0),
+                (path, 3, 1, 0, 0),
+                (path, 3, 0, 0, 0, 1),
+                (*plain, 0, 1.2),
+            ]:
+                with self.assertRaises(ValueError):
+                    stored_cues([plain, changed], entries)
+            upload.assert_not_called()
+
+    def test_publish_appends_and_loops_without_deleting(self):
+        from publication import publish_show, active_publication
+        from library import Library, read_json
+
+        before = [("A", b"12345678", 10)]
+        after = before + [("New", b"87654321", 1)]
+        with (
+            TemporaryDirectory() as tmp,
+            patch("publication.upload", return_value=(after, None)) as up,
+            patch("publication.select_item", return_value=(1, 2)) as select,
+        ):
+            lib = Library(Path(tmp) / "Shows")
+            path = Path(tmp) / "one.png"
+            Image.new("RGB", (120, 120), "green").save(path)
+            items = [(str(path), 1, 0, 0, 0)]
+            project = {
+                "name": "New",
+                "fit": 0,
+                "items": [[str(path), [1, 0, 0, 0], None]],
+            }
+            result = publish_show(lib, project, items, Path(tmp) / "out.mp4", before)
+            self.assertEqual(up.call_count, 1)
+            self.assertEqual(up.call_args.kwargs["expected"], before)
+            select.assert_called_once_with(1, after, 2)
+            local = read_json(active_publication(lib, *result))
+            copied = Path(local["items"][0][0])
+            self.assertNotEqual(copied, path)
+            self.assertEqual(copied.read_bytes(), path.read_bytes())
+            self.assertEqual(local["items"][0][1:], project["items"][0][1:])
+            self.assertIsNone(active_publication(lib, after, (0, 1)))
+
+    def test_remove_only_reviewed_entries(self):
+        from unittest.mock import Mock, call
+        from display import remove_entries, packet
+
+        entries = [("A", b"12345678", 10), ("B", b"abcdefgh", 15)]
+        for listings in [[entries, entries[:1], []], [entries, entries], [entries[:1]]]:
+            fan = Mock()
+            fan.playlist.side_effect = listings
+            fan.receive.return_value = b"\x00"
+            if len(listings) == 3:
+                remove_entries(fan, entries, Mock())
+            else:
+                with self.assertRaises(ValueError):
+                    remove_entries(fan, entries, Mock())
+            self.assertEqual(
+                fan.s.sendall.call_args_list,
+                [call(packet(50, bytes([0, i]))) for i in (2, 1)][: len(listings) - 1],
+            )
+
+    def test_replace_before_transfer(self):
+        import struct
+        from transfer import upload
+        from display import packet
+
+        before = [("Show", b"12345678", 2)]
+        after = [("Show", b"87654321", 2)]
+        params = bytearray(76)
+        struct.pack_into("<I", params, 4, 100)
+        struct.pack_into("<HHH", params, 70, 638, 672, 672)
+        with (
+            patch("transfer.prepare", return_value=(b"header", 2)),
+            patch("transfer.Display") as display,
+            patch("transfer.socket.create_connection") as data,
+            patch("transfer.secrets.token_hex", return_value="87654321"),
+            patch("transfer.time.sleep"),
+        ):
+            fan = display.return_value.__enter__.return_value
+            fan.params = params
+            fan.playlist.side_effect = [before, before, before, [], after]
+            fan.playback.side_effect = [(1, 1), (0, 1)]
+            fan.receive.side_effect = [b"\0", b"\0", b"\xff"]
+            kwargs = dict(
+                name="Show",
+                expected=before,
+                expected_state=(0, 1),
+                removing=lambda *_: None,
+            )
+            with self.assertRaisesRegex(ValueError, "Live show changed"):
+                upload("dummy", 1, False, **kwargs)
+            fan.s.sendall.assert_not_called()
+            data.assert_not_called()
+            self.assertEqual(upload("dummy", 1, False, **kwargs)[0], after)
+            self.assertEqual(
+                fan.s.sendall.call_args_list[0].args[0], packet(50, b"\0\1")
+            )

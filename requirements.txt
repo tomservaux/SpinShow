@@ -1,0 +1,8 @@
+emoji==2.16.0
+imageio-ffmpeg==0.8.2
+pillow==13.0.0
+pyside6-addons==6.12.1
+pyside6-essentials==6.12.1
+regex==2026.12.32
+shiboken6==6.12.1
+rembg[cpu]==2.0.100

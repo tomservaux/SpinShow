@@ -1,0 +1,65 @@
+# Install SpinShow
+
+[Overview](../README.md) · [User guide](GUIDE.md) · [Build from source](BUILD.md)
+
+Use the [latest GitHub release](https://github.com/tomservaux/SpinShow/releases/latest). Download the installer for your platform and **SHA256SUMS**. Finish setup while connected to the internet. Many fans provide Wi-Fi without internet access.
+
+## Linux
+
+Use an x86-64 desktop with a working Qt 6 graphics stack. For display control you also need NetworkManager, nmcli, iproute2 and a Wi-Fi adapter. The editor runs offline without a fan. Use an ordinary desktop account. Allow several GB for the environment, download cache and renders.
+
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) or CPython 3.13 with venv and pip. The installer prefers uv, which can provision Python 3.13. The fallback expects the command `python3.13`.
+2. From the folder containing both downloads, verify the installer and run it.
+
+   ```bash
+   grep ' SpinShow-Linux-x86_64.run$' SHA256SUMS | sha256sum -c -
+   bash SpinShow-Linux-x86_64.run
+   ```
+
+3. Wait for the bundled example render and installation confirmation. Open **SpinShow** from Applications or run `~/.local/bin/spinshow`. Use `~/.local/bin/spinshow --offline` to skip startup pairing. Desktops supporting launcher actions also offer **Edit offline**.
+4. Find the example at `~/.local/share/spinshow/current/examples/Ember.spinclip`. Drag it into the app. For hardware setup see [Displays and settings](GUIDE.md#displays-and-settings).
+
+### What gets installed
+
+| Location | Contents |
+| --- | --- |
+| `~/.local/share/spinshow/current` | Link to the active release, virtual environment, documentation and example |
+| `~/.local/bin/spinshow` | Launcher |
+| `~/.local/share/applications/spinshow.desktop` | Desktop menu entry |
+| `~/.config/autostart/spinshow-restore.desktop` | Login helper that attempts to restore interrupted Wi-Fi sessions |
+| `~/.local/state/spinshow` | Session lock, previous network ID, startup preference and network log |
+| `~/Videos/SpinShow` | Settings, shows, display caches, imported packages and reusable clips |
+
+Close SpinShow before upgrading. Run the new installer as the same user. It builds and checks the new environment before switching the launcher. To uninstall, close the editor and run the following command.
+
+```bash
+bash ~/.local/share/spinshow/current/uninstall.sh
+```
+
+The uninstaller leaves your projects, settings, media, model weights and package manager caches in place.
+
+## Windows x64 · experimental
+
+1. Install [64-bit Python 3.13](https://www.python.org/downloads/windows/) with **pip** and the **py launcher**. Verify with `py -3.13 --version` in PowerShell. Standard CPython is required.
+2. Download `SpinShow-Windows-x64-experimental.exe` and `SHA256SUMS`. Compare the hexadecimal values printed by these PowerShell commands.
+
+   ```powershell
+   Get-FileHash .\SpinShow-Windows-x64-experimental.exe -Algorithm SHA256
+   Select-String -Path .\SHA256SUMS -Pattern 'Windows'
+   ```
+
+3. The installer is unsigned. Verify its source and checksum before running it. Run it as your regular user. Accept the license and allow time for dependency downloads and a sample render. A failed check stops setup.
+4. Launch **SpinShow** from the Start menu. **Ember example** opens the folder containing the editable clip. The program is installed under `%LOCALAPPDATA%\Programs\SpinShow`. Projects are under `%USERPROFILE%\Videos\SpinShow`.
+5. To upgrade, close the app and rerun setup. Remove it from Windows Installed apps or the SpinShow Start menu. Projects are retained.
+
+The installer targets 64-bit Python. Display switching and restoration are manual. See [Windows pairing](GUIDE.md#windows-manual-wi-fi). Keep a local copy of your work before testing on hardware.
+
+## Troubleshooting
+
+- **The installer cannot resolve packages.** Return to an internet connection, check the Python version and use the normal public Python package index. Install the latest release if a dependency is unavailable.
+- **Qt platform errors on Linux.** Start from a terminal to see the missing library. Check your distribution’s Qt Wayland or XCB dependencies, especially xcb-cursor, graphics and audio libraries. For diagnostics try `QT_DEBUG_PLUGINS=1 ~/.local/bin/spinshow --offline`.
+- **Multiple Wi-Fi adapters.** Run `nmcli device status` to find the interface. Launch with `SPINSHOW_WIFI_INTERFACE=wlan1 ~/.local/bin/spinshow`, substituting your actual interface. By default SpinShow uses the first Wi-Fi device listed by NetworkManager.
+- **Network did not restore.** Select your previous Wi-Fi manually. If the prior session crashed, close SpinShow and run `~/.local/bin/spinshow --restore-wifi`. A network you manually selected is left alone.
+- **Background removal or online GIFs fail.** Connect to the internet for the initial u2netp download or remote GIF lookup. The background-removal model runs locally. Keep original source media.
+- **A clip says MS52 only.** Use Link original or place matching sources in `~/Videos/SpinShow/Originals` and copy the playlist again. Confirm filenames and contents before publishing.
+- **Report a bug.** Include OS, release, steps, expected result and actual result. Remove Wi-Fi names, device IDs, personal paths and private images from screenshots or logs.
