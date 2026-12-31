@@ -2,6 +2,7 @@ Unicode True
 Name "SpinShow (experimental)"
 OutFile "..\dist\SpinShow-Windows-x64-experimental.exe"
 InstallDir "$LOCALAPPDATA\Programs\SpinShow"
+Icon "..\spinshow.ico"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 ShowInstDetails show
@@ -23,6 +24,7 @@ Section "SpinShow"
   copy:
   File "..\*.py"
   File "..\*.svg"
+  File "..\spinshow.ico"
   File "..\*.qss"
   File "..\*.ttf"
   File "..\emoji.json"
@@ -54,7 +56,7 @@ Section "SpinShow"
   Pop $0
   StrCmp $0 0 +2
   Goto failed
-  CreateShortcut "$SMPROGRAMS\SpinShow\SpinShow.lnk" "$INSTDIR\venv\Scripts\pythonw.exe" '-X utf8 "$INSTDIR\studio.py"'
+  CreateShortcut "$SMPROGRAMS\SpinShow\SpinShow.lnk" "$INSTDIR\venv\Scripts\pythonw.exe" '-X utf8 "$INSTDIR\studio.py"' "$INSTDIR\spinshow.ico" 0
   CreateShortcut "$SMPROGRAMS\SpinShow\Ember example.lnk" "$INSTDIR\examples"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpinShow" "DisplayName" "SpinShow (experimental)"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpinShow" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -79,6 +81,7 @@ Section "Uninstall"
   RMDir "$INSTDIR\docs"
   Delete "$INSTDIR\*.py"
   Delete "$INSTDIR\*.svg"
+  Delete "$INSTDIR\spinshow.ico"
   Delete "$INSTDIR\*.qss"
   Delete "$INSTDIR\NotoColorEmoji.ttf"
   Delete "$INSTDIR\emoji.json"
