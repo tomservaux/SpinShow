@@ -8,7 +8,7 @@ from PIL import Image
 from PySide6.QtCore import Qt, QTimer, QEventLoop, QPointF
 from PySide6.QtWidgets import QApplication, QMessageBox, QFileDialog
 from PySide6.QtTest import QTest
-from studio import Studio
+from studio import Job, Studio
 from preferences import Preferences, EditDisplay
 from profiles import settings, selected, on_display
 from library import Library, reference, DEVICE
@@ -63,7 +63,15 @@ class Controls(unittest.TestCase):
     def tearDown(self):
         self.w.guard = None
         self.w.close()
-        wait(120)
+        # A slow runner can still be rendering when closeEvent defers closing.
+        # Drain worker callbacks before destroying the window and its Qt children.
+        for _ in range(500):
+            wait(20)
+            if not any(job.isRunning() for job in self.w.findChildren(Job)):
+                break
+        else:
+            self.fail("Studio worker still running after closing the test window")
+        wait()
         self.w.tmp.cleanup()
         self.w.deleteLater()
         wait()
