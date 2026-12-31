@@ -49,7 +49,7 @@ Show defaults set framing, padding and snap for new shows. Clip defaults set dur
 
 Select the eyedropper on the right. Click a visible pixel inside SpinShow to set the foreground used for new text. Right-click to set the current clip background or, if there is no clip, the show default. Escape cancels. The tool samples the visible composite, including any overlay or checkerboard under the pointer.
 
-The front swatch is the text color. The rear swatch is the current background. Click either to choose a color. The opposing arrows swap the colors. If you swap a transparent background to the front, choose a visible color before saving text. The text dialog has its own eyedropper for editing existing text. Background removal uses a separate original-image sampler.
+The front swatch is the text color. The rear swatch is the current background. Click either to choose a color. Click the bent double arrow at the upper right of the overlapping swatches to swap the colors. If you swap a transparent background to the front, choose a visible color before saving text. The text dialog has its own eyedropper for editing existing text. Background removal uses a separate original-image sampler.
 
 ## Keyboard
 

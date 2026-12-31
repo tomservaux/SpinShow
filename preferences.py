@@ -225,6 +225,10 @@ class Preferences(QDialog):
         self.history_size.setRange(1, 500)
         self.history_size.setValue(data.get("history_size", 60))
         history.addRow("History size", self.history_size)
+        from updates import UpdatePanel
+
+        self.updates = UpdatePanel(self)
+        tabs.addTab(self.updates, "Updates")
         controls(layout, self.accept, self.reject)
 
     def pick(self):

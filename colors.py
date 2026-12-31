@@ -1,6 +1,6 @@
 """In-app color sampling. No desktop screen capture or portal access."""
 
-from PySide6.QtCore import QEvent, QObject, Qt, QRect
+from PySide6.QtCore import QEvent, QObject, Qt, QRect, QSize
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget, QColorDialog, QPushButton
 from icons import Action
@@ -104,8 +104,8 @@ class Palette(QWidget):
     def __init__(self, w, bar):
         super().__init__(w)
         self.w = w
-        self.setFixedSize(32, 32)
-        self.bg = Swatch(self, "Background", 11, 11)
+        self.setFixedSize(36, 36)
+        self.bg = Swatch(self, "Background", 15, 15)
         self.fg = Swatch(self, "Foreground for new text", 0, 0)
         self.fg.set_color("#ffffff")
         self.fg.clicked.connect(lambda: self.choose(False))
@@ -120,7 +120,14 @@ class Palette(QWidget):
         bar.addWidget(self)
         self.swap = Action("Swap foreground and background")
         self.swap.clicked.connect(self.exchange)
-        bar.addWidget(self.swap)
+        self.swap.setParent(self)
+        self.swap.setFixedSize(15, 15)
+        self.swap.move(21, 0)
+        self.swap.setIconSize(QSize(14, 14))
+        self.swap.setStyleSheet(
+            "QPushButton { border: none; background: transparent; border-radius: 3px; }"
+            "QPushButton:hover, QPushButton:focus { background: #405973; }"
+        )
 
     def choose(self, background):
         value = self.bg.color if background else self.fg.color

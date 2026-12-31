@@ -15,6 +15,8 @@
 
 Both installers run per user and fetch dependencies over the internet. Install **uv or Python 3.13** on Linux or **64-bit Python 3.13 with the py launcher** on Windows first. See [installation and troubleshooting](docs/INSTALL.md) for prerequisites, checksums, locations, upgrades and removal.
 
+From SpinShow 0.1.0 onward, open **Settings → Updates** to check GitHub and install a newer stable release. [How updates work](docs/INSTALL.md#updates)
+
 ## Try it in eight seconds
 
 <img align="right" src="docs/ember.gif" width="225" alt="A fox appears from shrinking square blocks against a dark sky and dissolves again">

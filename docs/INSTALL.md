@@ -70,3 +70,14 @@ The installer targets 64-bit Python. Display switching and restoration are manua
 - **Background removal or online GIFs fail.** Connect to the internet for the initial u2netp download or remote GIF lookup. The background-removal model runs locally. Keep original source media.
 - **A clip says MS52 only.** Use Link original or place matching sources in `~/Videos/SpinShow/Originals` and copy the playlist again. Confirm filenames and contents before publishing.
 - **Report a bug.** Include OS, release, steps, expected result and actual result. Remove Wi-Fi names, device IDs, personal paths and private images from screenshots or logs.
+
+## Updates
+
+Open **Settings → Updates** and click the circular arrows beside **Check for updates**. SpinShow contacts GitHub only when you check. You need internet access, so use Ethernet or switch away from the display network if necessary.
+
+1. Review the installed version, new version, download size and release notes.
+2. Click the download icon beside **Install update** and confirm. Canceling Settings during the download leaves the current installation in place.
+3. SpinShow verifies the installer size and SHA-256 digest against the official GitHub release metadata. A mismatch blocks installation. The digest checks file integrity and relies on the security of the GitHub project.
+4. After verification, SpinShow saves settings and the current workspace, then exits. Undo history ends with the session. Linux restores the prior Wi-Fi connection, runs setup and reopens the installed editor. On Windows, finish the experimental setup wizard and reopen SpinShow from Start.
+
+Source checkouts stay unchanged. An update from a checkout installs the per-user application. If a check fails, verify internet connectivity and retry later or use the [latest release](https://github.com/tomservaux/SpinShow/releases/latest) to install manually.

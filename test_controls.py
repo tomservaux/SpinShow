@@ -989,6 +989,9 @@ class Controls(unittest.TestCase):
 
         w = self.w
         palette = w.swatches
+        self.assertIs(palette.swap.parentWidget(), palette)
+        self.assertFalse(palette.swap.geometry().intersects(palette.fg.geometry()))
+        self.assertFalse(palette.swap.geometry().intersects(palette.bg.geometry()))
         sample = QLabel(w)
         sample.setGeometry(60, 60, 48, 48)
         sample.setStyleSheet("background:#d8164a")

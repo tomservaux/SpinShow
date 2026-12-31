@@ -81,6 +81,9 @@ paths = {
     "Rendering…": "M12 2a10 10 0 1 1-.01 0M12 6v6l4 2",
 }
 paths["Clear Preview"] = paths["Clear show"] = paths["Remove"]
+paths["Check for updates"] = paths["Refresh display"]
+paths["Install update"] = paths["Export silent MP4"]
+paths["Swap foreground and background"] = "M2 7h10q5 0 5 5v10M7 2 2 7l5 5M12 17l5 5 5-5"
 paths["Refresh library"] = paths["Refresh display"]
 paths["Insert clip"] = "M3 4h18v16H3zM8 4v16M12 12h6m-3-3v6"
 paths["Show settings"] = (

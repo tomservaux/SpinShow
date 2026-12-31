@@ -628,6 +628,14 @@ class Studio(QWidget):
             if not self.items.count() and not self.title.text():
                 self.defaults()
             self.status.setText("Settings saved")
+            if isinstance(dlg.updates.ready, bytes):
+                try:
+                    self.store.save(self.project_data(), self.items.currentRow())
+                except (OSError, ValueError, TypeError) as exc:
+                    QMessageBox.warning(self, "Update canceled", f"Could not save the show • {exc}")
+                else:
+                    self.pending_update = dlg.updates.ready
+                    self.close()
         dlg.deleteLater()
 
     def pair(self, serial):
@@ -2564,4 +2572,10 @@ if __name__ == "__main__":
     tick = QTimer()
     tick.timeout.connect(lambda: None)
     tick.start(300)
-    sys.exit(app.exec())
+    status = app.exec()
+    if getattr(w, "pending_update", None):
+        from updates import install
+
+        app.setQuitOnLastWindowClosed(False)
+        install(w.pending_update, w.guard)
+    sys.exit(status)
