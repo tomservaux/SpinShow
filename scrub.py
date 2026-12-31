@@ -9,7 +9,7 @@ from PySide6.QtGui import QImage, QPainter, QColor
 from backdrop import fill_filter
 from clip_transform import spatial_filter
 from timeline import length
-from composition import preview_args, split_stack, palette
+from composition import preview_args, layered, palette
 
 
 @lru_cache(maxsize=48)
@@ -34,7 +34,7 @@ def decode(path, stamp, side, padding, values, frame, offset, clip_duration):
         )
         painter.end()
         return image
-    if split_stack(values)[1]:
+    if layered(values):
         args = [
             get_ffmpeg_exe(),
             *preview_args(
@@ -110,7 +110,7 @@ def render_frame(items, plan, t, fit, padding):
         except OSError:
             stamp = None
         offset = 0
-        stacked = bool(split_stack(values)[1])
+        stacked = bool(layered(values))
         if stacked:
             offset = items[i][5]
         if (

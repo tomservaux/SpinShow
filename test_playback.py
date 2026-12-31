@@ -190,6 +190,171 @@ class PlaybackTests(unittest.TestCase):
                 valid_motion((DISSOLVE, 50, len(PATTERNS) * len(MODES), 1, 6))
             )
 
+    def test_color_dissolve(self):
+        from layer_filters import COLOR_DISSOLVE
+        from motion import valid_motion
+        from composition import sequence_item
+        from timeline import build
+        from handles import read_image
+        from cutout import keyed, distances
+
+        with TemporaryDirectory() as folder:
+            p = str(Path(folder) / "color.png")
+            image = Image.new("RGBA", (450, 450), "red")
+            image.paste("blue", (300, 0, 450, 450))
+            image.paste((218, 0, 0, 255), (150, 0, 300, 450))
+            image.save(p)
+            effect = (COLOR_DISSOLVE, 0xFF0000, 12, 0.5, 1)
+            self.assertTrue(valid_motion(effect))
+            for invalid in [
+                (COLOR_DISSOLVE, -1, 12, 0, 1),
+                (COLOR_DISSOLVE, 0x1000000, 12, 0, 1),
+                (COLOR_DISSOLVE, 0, 256, 0, 1),
+                (COLOR_DISSOLVE, 0, 12, -1, 1),
+                (COLOR_DISSOLVE, 0, 12, 0, 0),
+            ]:
+                self.assertFalse(valid_motion(invalid))
+            match = keyed(image, distances(image, (255, 0, 0)), 12)
+            item = sequence_item(
+                p, [2, 0, 0, 0], [], None, {"stack": [["Key", effect]]}
+            )
+
+            def sample(t):
+                return render_frame([item], plan([item])[0], t, True, "black")
+
+            for t in (0, 0.45, 0.5):
+                self.assertEqual(sample(t).pixelColor(175, 275).red(), 255)
+            mid = sample(1)
+            removed = sum(
+                mid.pixelColor(x, y).red() < 40
+                for x in range(140, 220)
+                for y in range(200, 260)
+            )
+            self.assertTrue(1900 < removed < 2900, removed)
+            final = sample(1.5)
+            self.assertLess(final.pixelColor(175, 275).red(), 3)
+            self.assertAlmostEqual(
+                final.pixelColor(336, 275).red(),
+                218 * match.getpixel((220, 130))[3] / 255,
+                delta=3,
+            )
+            self.assertGreater(final.pixelColor(485, 275).blue(), 250)
+            video = build([item], True, Path(folder) / "baked.mp4")
+            self.assertGreater(
+                read_image(str(video), 0.25).pixelColor(416, 655).red(), 240
+            )
+            self.assertLess(read_image(str(video), 1.75).pixelColor(416, 655).red(), 12)
+            self.assertGreater(
+                read_image(str(video), 1.75).pixelColor(1154, 655).blue(), 240
+            )
+
+    def test_motion_path_render(self):
+        from motion import MOTION_PATH, pack, motions, valid_motion
+        from composition import sequence_item
+        from timeline import build
+        from handles import read_image
+
+        with TemporaryDirectory() as folder:
+            red, blue = [str(Path(folder) / (c+".png")) for c in ("red", "blue")]
+            for name, color in [(red, "red"), (blue, "blue")]:
+                Image.new("RGB", (60, 60), color).save(name)
+            def path(curved, repeat=0):
+                return (MOTION_PATH, 2, curved, repeat, 3, .5,
+                        0, 0, 0, -120, 140, 0, 0, 120, 140, 100, 0, 30)
+
+            self.assertTrue(valid_motion(path(1)))
+            self.assertFalse(valid_motion(path(0)[:-1]))
+            effects = [path(1), (*defaults(1), .1), path(0)]
+            self.assertEqual(motions(pack(effects)), effects)
+            with self.assertRaises(ValueError):
+                motions(path(1)[:-1])
+
+            def single(curved, repeat=0):
+                return [sequence_item(red, [4,0,0,0,0,.1,0,0,0,0,0,*path(curved,repeat)], [])]
+            def frame(items, t):
+                return render_frame(items, plan(items)[0], t, True, "#000000")
+
+            direct = single(0)
+            curved = single(1)
+            for seq in [direct, curved]:
+                for t, x, y in ((.25,336,336), (1.5,476,336), (3,476,436)):
+                    self.assertGreater(frame(seq,t).pixelColor(x,y).red(), 220)
+            self.assertGreater(frame(direct,1).pixelColor(406,336).red(),220)
+            self.assertGreater(frame(curved,1).pixelColor(406,246).red(),220)
+            self.assertLess(frame(curved,1).pixelColor(406,336).red(),20)
+            self.assertGreater(frame(single(0,1),3).pixelColor(406,336).red(),220)
+            self.assertGreater(frame(single(0,2),3).pixelColor(476,386).red(),220)
+            group = [sequence_item(red,[4,0,0,0,0,.1,-60,0,0,0,0],
+                         [[blue,[0,.1,60,0,0,0,0],None]], "#000000",
+                         {"stack":[["Route",list(path(1))]]})]
+            for t, x, y in ((.25,336,336), (1,406,246), (2.5,476,436)):
+                pic = frame(group,t)
+                self.assertGreater(pic.pixelColor(x-60,y).red(),220)
+                self.assertGreater(pic.pixelColor(x+60,y).blue(),220)
+            output = build(group, True, Path(folder)/"animated.mp4")
+            pic = read_image(str(output),1)
+            for x, color in ((346, "red"), (466, "blue")):
+                pixel = pic.pixelColor(round(x*pic.width()/672),round(246*pic.height()/672))
+                self.assertGreater(getattr(pixel,color)(),200)
+
+    def test_group_composite(self):
+        from composition import sequence_item
+        from motion import MOTION_PATH
+        from layer_filters import OPACITY
+        from timeline import build
+        from handles import read_image
+
+        with TemporaryDirectory() as folder:
+            files = []
+            for c in ("red","green","blue"):
+                p = Path(folder)/(c+".png")
+                Image.new("RGB",(60,60),c).save(p)
+                files.append(str(p))
+            group = dict(name="Pair",members=[1,2],stack=[
+                ["Fade",[OPACITY,50,0,0,0]],
+                ["Slide",[MOTION_PATH,1,0,0,2,0,0,0,0,0,150,0,0,0]]])
+            items = [sequence_item(files[0],[2,0,0,0],[
+                [p,[0,.25,0,0,0,0,0],None] for p in files[1:]],"#000000",{"groups":[group]})]
+            for t, x, outside in [(0,336,486),(1.5,486,336)]:
+                frame = render_frame(items,plan(items)[0],t,True,"#000000")
+                pixel = frame.pixelColor(x,336)
+                self.assertAlmostEqual(pixel.red(),128,delta=4)
+                self.assertAlmostEqual(pixel.blue(),128,delta=4)
+                self.assertLess(pixel.green(),5)
+                self.assertGreater(frame.pixelColor(outside,336).red(),245)
+            video = build(items, True, Path(folder)/"group.mp4")
+            frame = read_image(str(video),1.5)
+            self.assertGreater(frame.pixelColor(800,800).red(),235)
+            pixel = frame.pixelColor(round(486*frame.width()/672),800)
+            self.assertAlmostEqual(pixel.blue(),128,delta=10)
+            self.assertAlmostEqual(pixel.red(),128,delta=10)
+            self.assertLess(pixel.green(),8)
+
+    def test_delayed_stack(self):
+        from motion import ROTATE, defaults, pack
+        from layer_filters import INVERT, PIXELATE, DISSOLVE
+        from timeline import build
+        from handles import read_image
+        with TemporaryDirectory() as folder:
+            path = str(Path(folder) / "stripe.png")
+            Image.new("RGB", (120, 40), "red").save(path)
+            effects = pack([(*defaults(ROTATE), .5), (*defaults(INVERT), 1.25)])
+            items = [(path, 2, 0, 0, 0, 0, *DEFAULT, *effects)]
+            def frame(t):
+                return render_frame(items, plan(items)[0], t, True, "black")
+            self.assertGreater(frame(.4).pixelColor(490, 336).red(), 230)
+            self.assertLess(frame(.4).pixelColor(336, 490).red(), 20)
+            self.assertGreater(frame(1.2).pixelColor(336, 490).red(), 230)
+            self.assertGreater(frame(1.5).pixelColor(336, 490).blue(), 230)
+            out = Path(folder) / "timed.mp4"
+            build(items, True, out)
+            self.assertGreater(read_image(str(out), .4).pixelColor(800, 800).red(), 210)
+            self.assertGreater(read_image(str(out), 1.5).pixelColor(800, 800).blue(), 210)
+            effects = pack([(PIXELATE, 32, 1, 1, 2, .25), (DISSOLVE, 100, 2, .5, 6, .75)])
+            items = [(path, 2, 0, 0, 0, 0, *DEFAULT, *effects)]
+            self.assertGreater(frame(.7).pixelColor(336, 336).red(), 220)
+            self.assertLess(frame(1.4).pixelColor(336, 336).red(), 20)
+
     def test_layer_filters(self):
         from layer_filters import FILTERS, DISSOLVE, PIXELATE
         from handles import read_image

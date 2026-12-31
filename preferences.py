@@ -3,6 +3,7 @@
 from copy import deepcopy
 from PySide6.QtWidgets import (
     QDialog,
+    QInputDialog,
     QCheckBox,
     QLineEdit,
     QVBoxLayout,
@@ -16,7 +17,8 @@ from PySide6.QtWidgets import (
     QWidget,
     QColorDialog,
 )
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QShortcut
+from PySide6.QtCore import Qt
 from icons import Action
 from numeric import Seconds, WholeNumber
 
@@ -29,6 +31,23 @@ def button(layout, title, fn):
     b.clicked.connect(lambda: fn())
     layout.addWidget(b)
     return b
+
+
+def request_name(parent, profiles, index):
+    if index < 0:
+        return
+    old = profiles[index]["name"]
+    name, ok = QInputDialog.getText(parent, "Rename display", "Display name", text=old)
+    name = name.strip()
+    if not ok or name == old:
+        return
+    if not 1 <= len(name) <= 32 or any(
+        i != index and p["name"].casefold() == name.casefold()
+        for i, p in enumerate(profiles)
+    ):
+        QMessageBox.warning(parent, "Display", "Use a unique name of 1 to 32 characters.")
+        return
+    return name
 
 
 def controls(layout, save, cancel):
@@ -58,6 +77,7 @@ class EditDisplay(QDialog):
         layout.addLayout(form)
         self.name = QLineEdit(old["name"] if old else "")
         self.name.setMaxLength(32)
+        form.addRow("Display name", self.name)
         self.wifi = QComboBox()
         if WINDOWS:
             self.wifi.setEditable(True)
@@ -78,7 +98,6 @@ class EditDisplay(QDialog):
             if self.wifi.findData(old["wifi"]) < 0:
                 self.wifi.addItem(old["ssid"], old["wifi"])
             self.wifi.setCurrentIndex(self.wifi.findData(old["wifi"]))
-        form.addRow("Display name", self.name)
         form.addRow("MS52 Wi-Fi", self.wifi)
         layout.addWidget(
             QLabel(
@@ -160,6 +179,10 @@ class Preferences(QDialog):
         row = QHBoxLayout()
         col.addLayout(row)
         button(row, "Add display", lambda: self.edit(True))
+        button(row, "Rename display", self.rename).setToolTip("Rename display • F2")
+        shortcut = QShortcut("F2", self.list)
+        shortcut.setContext(Qt.WidgetShortcut)
+        shortcut.activated.connect(self.rename)
         button(row, "Edit display", self.edit)
         button(row, "Remove display", self.remove)
         row.addStretch()
@@ -260,6 +283,15 @@ class Preferences(QDialog):
             )
             if p["wifi"] == self.data["active"]:
                 self.list.setCurrentRow(self.list.count() - 1)
+
+    def rename(self):
+        i = self.list.currentRow()
+        profiles = self.data["displays"]
+        name = request_name(self, profiles, i)
+        if name:
+            profiles[i]["name"] = name
+            self.reload()
+            self.list.setCurrentRow(i)
 
     def edit(self, add=False):
         i = self.list.currentRow()

@@ -7,6 +7,7 @@ _pixel_ids = count()
 PIXEL_MODES = ("Constant", "Once", "Repeat", "Back and forth")
 
 DISSOLVE, PIXELATE, BLUR, OPACITY, GRAYSCALE, SEPIA, INVERT = range(16, 23)
+COLOR_DISSOLVE = 23
 # Label, amount label, unit, default, maximum
 FILTERS = {
     DISSOLVE: ("Dissolve", "Dissolved", "%", 100, 100),
@@ -16,6 +17,7 @@ FILTERS = {
     GRAYSCALE: ("Grayscale", "Strength", "%", 100, 100),
     SEPIA: ("Sepia", "Strength", "%", 80, 100),
     INVERT: ("Invert", "Strength", "%", 100, 100),
+    COLOR_DISSOLVE: ("Color Dissolve", "Color", "", 0x00FF00, 0xFFFFFF),
 }
 MODES = ("Constant", "Reveal", "Hide", "Reveal and hide")
 
@@ -56,8 +58,38 @@ def threshold(pattern, block):
     return f"({setup}clip({expr},0,0.999999))"
 
 
+def key_slope(tolerance):
+    """Use the same soft edge for a still cutout and a timed color key."""
+    ramp = max(1, min(43, round(tolerance * 3.6)))
+    return round(255 / ramp)
+
+
+def color_dissolve(rgb, tolerance, start, duration, fps, skip, grid):
+    # Match the largest channel difference, including fully enclosed regions.
+    r, g, b = rgb >> 16, (rgb >> 8) & 255, rgb & 255
+    distance = f"max(abs(r(X,Y)-{r}),max(abs(g(X,Y)-{g}),abs(b(X,Y)-{b})))"
+    remaining = f"clip(({distance}-{tolerance})*{key_slope(tolerance)},0,255)/255"
+    progress = f"(((N+{skip})/{fps}-({start}))/{duration})"
+    rank = threshold(0, grid or 1)
+    # Skip noise evaluation while the key is idle or fully applied.
+    weight = f"if(lte({progress},0),1,if(gte({progress},1),{remaining},if(lt({rank},{progress}),{remaining},1)))"
+    return (
+        "format=gbrap,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':"
+        f"a='alpha(X,Y)*{weight}':i=nearest"
+    )
+
+
 def valid_filter(values):
     k, amount, mode, seconds, block = values
+    if k == COLOR_DISSOLVE:
+        return (
+            type(amount) is int
+            and 0 <= amount <= 0xFFFFFF
+            and type(mode) is int
+            and 0 <= mode <= 255
+            and 0 <= seconds <= 3600
+            and 0.05 <= block <= 3600
+        )
     if k == PIXELATE:
         return (
             1 <= amount <= 128
@@ -92,7 +124,7 @@ def grid_size(start, end, mode, seconds, duration, fps, skip):
     frames = max(1, round(seconds * fps))
     if mode == 1:
         frames = min(frames, max(1, ceil(duration * fps - 1e-8) - 1))
-    t = f"((N+{skip})/{frames})"
+    t = f"((N+({skip}))/{frames})"
     if mode == 1:
         fraction = f"(({t}+1-abs({t}-1))/2)"
     elif mode == 2:
@@ -118,18 +150,34 @@ def mosaic(start, grid):
 def filters(effects, size, duration=1, fps=20, skip=0):
     chain = []
     grid = None
-    for k, value, mode, seconds, pixel_size in effects:
+    for row in effects:
+        k, value, mode, seconds, pixel_size = row[:5]
+        delay = row[5] if len(row) == 6 else 0
+        first = ceil(delay * fps - 1e-8)
+        local_skip = skip - first
+        if delay >= duration:
+            continue
+        gate = f":enable='gte(n+{skip},{first})'" if first else ""
         if k not in FILTERS:
+            continue
+        if k == COLOR_DISSOLVE:
+            chain.append(
+                color_dissolve(value, mode, seconds, pixel_size, fps, skip, grid)
+            )
             continue
         mix = value / 100
         if k == DISSOLVE:
             pattern, mode = divmod(mode, len(MODES))
-            last = max(1, ceil(duration * fps - 1e-8) - 1) / fps
+            last = max(1, ceil(duration * fps - 1e-8) - 1 - first) / fps
             span = min(seconds, last / (2 if mode == 3 else 1))
-            t = f"((N+{skip})/{fps})"
+            if first and mode == 2:
+                last = span
+            t = f"((N+({local_skip}))/{fps})"
             start = f"max(0,1-{t}/{span})"
-            end = f"max(0,1-({last}-{t})/{span})"
+            end = f"clip(1-({last}-{t})/{span},0,1)"
             weight = ("1", start, end, f"({start}+{end})")[mode]
+            if first:
+                weight = f"if(lt(N+{skip},{first}),0,{weight})"
             # Stable spatial noise keeps holes in the same places across frames.
             block = max(1, round(pixel_size * size / 672))
             rank = threshold(pattern, grid or block)
@@ -148,22 +196,24 @@ def filters(effects, size, duration=1, fps=20, skip=0):
                     max(1, round(pixel_size * size / 672)),
                     mode,
                     seconds,
-                    duration,
+                    duration - first / fps,
                     fps,
-                    skip,
+                    local_skip,
                 )
-                op = mosaic(block, grid)
+                op = mosaic(block, grid) + gate
+                if first:
+                    grid = f"if(lt(N+{skip},{first}),1,{grid})"
             else:
-                op = f"gblur=sigma={amount}:steps=2"
+                op = f"gblur=sigma={amount}:steps=2{gate}"
             chain.append(
-                f"format=gbrap,premultiply=inplace=1,{op},unpremultiply=inplace=1"
+                f"format=gbrap,premultiply=inplace=1{gate},{op},unpremultiply=inplace=1{gate}"
             )
         elif k == OPACITY:
-            chain.append(f"format=rgba,colorchannelmixer=aa={mix}")
+            chain.append(f"format=rgba,colorchannelmixer=aa={mix}{gate}")
         elif k == INVERT:
             chain.append(
                 "format=gbrap,lutrgb="
-                + ":".join(f"{c}='val*(1-{mix})+(255-val)*{mix}'" for c in "rgb")
+                + ":".join(f"{c}='val*(1-{mix})+(255-val)*{mix}'" for c in "rgb") + gate
             )
         else:
             matrix = (
@@ -177,6 +227,6 @@ def filters(effects, size, duration=1, fps=20, skip=0):
                     f"{a}{b}={mix * matrix[3 * i + j] + (1 - mix) * (i == j)}"
                     for i, a in enumerate("rgb")
                     for j, b in enumerate("rgb")
-                )
+                ) + gate
             )
     return "".join(f",{op}" for op in chain)

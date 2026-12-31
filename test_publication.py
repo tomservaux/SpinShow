@@ -47,6 +47,14 @@ class FilePublishTests(TestCase):
                 self.assertIsNone(kwargs["removing"])
             binary, header, kind = kwargs["payload"]
             self.assertTrue(binary.stat().st_size)
+            with Image.open(binary) as frame:
+                frame.load()
+                if not live:
+                    import json
+
+                    self.assertEqual(json.loads(frame.info["comment"]), {"display_name": "Café"})
+                else:
+                    self.assertNotIn("comment", frame.info)
             payloads.append((kind, struct.unpack_from("<II", header, 36)))
             live.append((name, f"{len(live) + 1:08}".encode(), round(seconds)))
             return live.copy(), None
@@ -63,6 +71,7 @@ class FilePublishTests(TestCase):
                 self.old,
                 lambda p, _: progress.append(p),
                 replace=True,
+                display_name="Café",
                 expected_state=(0, 1),
             )
         self.assertEqual(result[0], live)

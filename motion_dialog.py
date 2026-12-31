@@ -1,8 +1,10 @@
 from pathlib import Path
-from PySide6.QtCore import Qt, QProcess, QTimer
-from PySide6.QtGui import QPainter, QPainterPath, QPixmap
+from PySide6.QtCore import QEvent, Qt, QProcess, QTimer
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QColorDialog,
+    QWidget,
     QLineEdit,
     QListWidget,
     QMenu,
@@ -16,8 +18,19 @@ from PySide6.QtWidgets import (
 from imageio_ffmpeg import get_ffmpeg_exe
 from clip_transform import geometry, DEFAULT
 from icons import Action
-from layer_filters import FILTERS, DISSOLVE, MODES, PIXELATE, PIXEL_MODES, PATTERNS
-from motion import EFFECTS, NAMES, ROTATE, SPIRAL_BOTH, defaults, profile, motions
+from cutout import tolerance_slider
+from colors import Swatch, Dropper
+from layer_filters import (
+    COLOR_DISSOLVE,
+    FILTERS,
+    DISSOLVE,
+    MODES,
+    PIXELATE,
+    PIXEL_MODES,
+    PATTERNS,
+)
+from path_editor import PathEditor
+from motion import MOTION_PATH, start_time, EFFECTS, NAMES, ROTATE, SPIRAL_BOTH, defaults, profile, motions, pack
 from numeric import Seconds, WholeNumber
 from previews import args, picture
 
@@ -27,6 +40,9 @@ class MotionDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Edit clip" if edit else "Layer animations and effects")
         self.setWindowTitle(self.windowTitle() + " · " + Path(path).name)
+        self.clip_inputs = None
+        self.group_index = None
+        self.group_center = (0, 0)
         self.path = path
         self.timing = timing
         self.base = geometry(timing[5:])
@@ -42,7 +58,8 @@ class MotionDialog(QDialog):
         left = QVBoxLayout()
         body.addLayout(left)
         self.layer_name = QLineEdit()
-        left.addWidget(QLabel("Layer name"))
+        self.name_label = QLabel("Layer name")
+        left.addWidget(self.name_label)
         left.addWidget(self.layer_name)
         self.timing_fields = []
         self.available = Path(path).is_file()
@@ -62,13 +79,23 @@ class MotionDialog(QDialog):
                 field.setSuffix(" s")
                 timing_form.addRow(name, field)
                 self.timing_fields.append(field)
-        heading = QLabel("ANIMATION OR EFFECT")
-        heading.setObjectName("heading")
-        left.addWidget(heading)
+        self.kind = 0
         self.effects = QComboBox()
-        self.effects.addItems(NAMES)
-        self.effects.setToolTip("Change the selected animation. Use + to add another.")
+        self.effects.addItem("＋ Add Animation/Effect")
+        for index, name in enumerate(NAMES[1:], 1):
+            group = "Visual effects" if index in FILTERS else "Motion"
+            self.effects.addItem(f"{group}   ·   {name}")
+        self.effects.installEventFilter(self)
+        self.effects.setAccessibleName("Add Animation/Effect")
+        self.effects.setToolTip(
+            "Motion moves or reshapes a layer. Visual effects change its pixels or transparency. "
+            "Choose either to add another entry."
+        )
+        self.effects.setMaxVisibleItems(14)
         left.addWidget(self.effects)
+        self.edit_heading = QLabel()
+        self.edit_heading.setObjectName("heading")
+        left.addWidget(self.edit_heading)
         form = self.form = QFormLayout()
         left.addLayout(form)
         self.fields = []
@@ -138,6 +165,49 @@ class MotionDialog(QDialog):
         self.phase.currentIndexChanged.connect(self.changed)
         form.addRow("Dissolve mode", self.phase)
         self.span = number("Transition", 0.1, 3600, 0.25, " s")
+        self.key_controls = QWidget()
+        key_form = QFormLayout(self.key_controls)
+        key_form.setContentsMargins(0, 0, 0, 0)
+        key_bar = QHBoxLayout()
+        self.key_swatch = Swatch(self.key_controls, "Dissolve color", 0, 0)
+        self.key_swatch.setFixedSize(25, 25)
+        self.key_swatch.setAutoDefault(False)
+        self.key_swatch.clicked.connect(self.choose_color)
+        self.key_hex = QLabel()
+        self.key_picker = Action("Eyedropper")
+        self.key_picker.setAutoDefault(False)
+        self.key_picker.setToolTip(
+            "Sample the original preview or anywhere in SpinShow • Esc cancels"
+        )
+        self.dropper = Dropper(self, self.pick_color)
+        self.key_picker.clicked.connect(self.sample_original)
+        for widget in (self.key_swatch, self.key_hex, self.key_picker):
+            key_bar.addWidget(widget)
+        key_form.addRow("Color", key_bar)
+        tolerance = QHBoxLayout()
+        self.tolerance = tolerance_slider()
+        self.tolerance.setMinimumWidth(110)
+        self.tolerance_value = QLabel()
+        self.tolerance_value.setFixedWidth(32)
+        tolerance.addWidget(self.tolerance, 1)
+        tolerance.addWidget(self.tolerance_value)
+        self.tolerance.valueChanged.connect(self.changed)
+        key_form.addRow("Tolerance", tolerance)
+        self.key_preview = QComboBox()
+        self.key_preview.addItems(
+            ["Timed playback", "Before dissolve", "Fully dissolved"]
+        )
+        self.key_preview.currentIndexChanged.connect(self.changed)
+        key_form.addRow("Preview", self.key_preview)
+        form.addRow(self.key_controls)
+        self.key_start = number("Start", 0, 3600, 0.1, " s")
+        self.key_start.setToolTip("Seconds from the beginning of this clip")
+        self.key_duration = number("Duration", 0.05, 3600, 0.1, " s")
+        for field in (self.key_start, self.key_duration):
+            field.valueChanged.connect(self.timed_preview)
+        self.key_duration.setToolTip(
+            "Time to dissolve the selected color • Shorter is faster"
+        )
         self.note = QLabel()
         self.note.setFixedWidth(285)
         self.note.setWordWrap(True)
@@ -159,21 +229,28 @@ class MotionDialog(QDialog):
             b.clicked.connect(fn)
             tools.addWidget(b)
             if label == "Reset animation":
+                self.reset_button = b
                 tools.addStretch()
             if label == "Apply animation":
+                b.setToolTip("Apply all changes")
                 b.setObjectName("primary")
         self.screen = QLabel("Preparing preview…")
+        self.screen.installEventFilter(self)
         self.screen.setAlignment(Qt.AlignCenter)
         self.screen.setFixedSize(328, 328)
+        self.path_editor = PathEditor(self)
+        self.form.addRow(self.path_editor)
         self.screen.setStyleSheet("background:#0c1119;border-radius:8px")
         right = QVBoxLayout()
         body.addLayout(right)
         right.addWidget(self.screen)
         bar = QHBoxLayout()
         right.addLayout(bar)
-        bar.addWidget(QLabel("Layer stack"))
+        self.stack_heading = QLabel()
+        bar.addWidget(self.stack_heading)
         bar.addStretch()
         self.stack = motions(timing[11:])
+        self.aliases = [""] * len(self.stack)
         self.loading = False
         self.buttons = []
         for label, fn in [
@@ -191,51 +268,124 @@ class MotionDialog(QDialog):
         self.stack_list.setFixedHeight(106)
         right.addWidget(self.stack_list)
         self.stack_list.currentRowChanged.connect(self.load_effect)
-        self.effects.currentIndexChanged.connect(self.reset)
+        self.effects.currentIndexChanged.connect(self.add_effect)
         self.effects.setEnabled(self.available)
         self.display_stack(0)
         if edit:
             self.timing_fields[0].valueChanged.connect(self.changed)
 
+    def timed_preview(self):
+        if not self.loading:
+            self.key_preview.setCurrentIndex(0)
+
+    def pick_color(self, value, *_):
+        self.key_swatch.set_color(QColor(value).name())
+        self.key_hex.setText(self.key_swatch.color.upper())
+        if not self.loading and self.key_preview.currentIndex() == 1:
+            self.key_preview.setCurrentIndex(2)
+        self.changed()
+
+    def choose_color(self):
+        value = QColorDialog.getColor(
+            QColor(self.key_swatch.color), self, "Dissolve color"
+        )
+        if value.isValid():
+            self.pick_color(value)
+
+    def sample_original(self):
+        self.key_preview.setCurrentIndex(1)
+        self.dropper.start()
+
+    def eventFilter(self, obj, event):
+        if obj is self.effects and event.type() in (QEvent.Wheel, QEvent.KeyPress) and not self.effects.view().isVisible():
+            if event.type() == QEvent.Wheel:
+                event.ignore()
+                return True
+            if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Up, Qt.Key_Down):
+                self.effects.showPopup()
+                return True
+        if (
+            event.type() == QEvent.MouseButtonPress
+            and obj is self.screen
+            and event.button() == Qt.LeftButton
+            and self.kind == COLOR_DISSOLVE
+        ):
+            pic = self.screen.pixmap()
+            if not pic.isNull():
+                pos = (
+                    event.position().toPoint()
+                    - self.screen.rect().center()
+                    + pic.rect().center()
+                )
+                if pic.rect().contains(pos):
+                    color = pic.toImage().pixelColor(pos)
+                    if color.alpha():
+                        self.pick_color(color)
+                        return True
+        return super().eventFilter(obj, event)
+
     def choose_effect(self):
         menu = QMenu(self)
+        menu.addSection("Motion")
         for index, name in enumerate(NAMES[1:], 1):
+            if index == MOTION_PATH:
+                continue
             if index == DISSOLVE:
-                menu.addSection("Layer effects")
+                menu.addAction(NAMES[MOTION_PATH], lambda: self.add_effect(MOTION_PATH))
+                menu.addSection("Visual effects")
             menu.addAction(name, lambda checked=False, k=index: self.add_effect(k))
         button = self.buttons[0]
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
         menu.deleteLater()
 
     def add_effect(self, index):
-        self.stack.append(defaults(index))
+        if not index:
+            return
+        self.effects.setCurrentIndex(0)
+        effect = defaults(index)
+        if index == MOTION_PATH:
+            # Allow a short clip to reach the final point before the last frame.
+            length = self.timing_fields[0].value() if self.timing_fields else self.timing[0]
+            effect = (index, max(.05, min(effect[1], round(length - .05, 2))), *effect[2:])
+        self.stack.append(effect)
+        self.aliases.append("")
         self.display_stack(len(self.stack) - 1)
 
     def remove_effect(self):
         row = self.stack_list.currentRow()
         if row >= 0:
             self.stack.pop(row)
+            self.aliases.pop(row)
             self.display_stack(min(row, len(self.stack) - 1))
 
     def move_effect(self, step):
         row = self.stack_list.currentRow()
         if row >= 0 and 0 <= row + step < len(self.stack):
             self.stack.insert(row + step, self.stack.pop(row))
+            self.aliases.insert(row + step, self.aliases.pop(row))
             self.display_stack(row + step)
+
+    def entry_label(self, row):
+        effect = self.stack[row]
+        delay = start_time(effect)
+        return f"{self.aliases[row] or NAMES[effect[0]]}   ·   {delay:g} s"
 
     def display_stack(self, row):
         self.stack_list.blockSignals(True)
         self.stack_list.clear()
-        self.stack_list.addItems([NAMES[e[0]] for e in self.stack])
+        self.stack_list.addItems(
+            [self.entry_label(i) for i in range(len(self.stack))]
+        )
         self.stack_list.setCurrentRow(row if self.stack else -1)
         self.stack_list.blockSignals(False)
         self.load_effect(self.stack_list.currentRow())
 
     def load_effect(self, row):
         settings = self.stack[row] if row >= 0 else defaults(0)
-        self.effects.blockSignals(True)
-        self.effects.setCurrentIndex(settings[0])
-        self.effects.blockSignals(False)
+        self.kind = settings[0]
+        self.stack_heading.setText(f"Animations and effects ({len(self.stack)})")
+        self.edit_heading.setText(f"Editing {NAMES[self.kind]}" if self.kind else "Choose an animation or effect")
+        self.reset_button.setEnabled(row >= 0)
         for button, enabled in zip(
             self.buttons, (True, row >= 0, row > 0, 0 <= row < len(self.stack) - 1)
         ):
@@ -246,19 +396,14 @@ class MotionDialog(QDialog):
         self.changed()
 
     def reset(self, *_):
-        index = self.effects.currentIndex()
-        if not index:
-            self.remove_effect()
-        elif self.stack_list.currentRow() < 0:
-            self.add_effect(index)
-        else:
+        if self.kind:
             self.loading = True
-            self.configure(defaults(index))
+            self.configure(defaults(self.kind))
             self.loading = False
             self.changed()
 
     def combined(self):
-        return tuple(value for effect in self.stack for value in effect)
+        return pack(self.stack)
 
     def configure(self, settings):
         index = settings[0]
@@ -274,7 +419,21 @@ class MotionDialog(QDialog):
             self.form.setRowVisible(field, ROTATE < index < DISSOLVE)
         for field in (self.rpm, self.spin_direction):
             self.form.setRowVisible(field, ROTATE <= index < DISSOLVE)
-        self.form.setRowVisible(self.amount, index in FILTERS and index != PIXELATE)
+        self.form.setRowVisible(self.key_start, bool(index))
+        self.key_start.setValue(start_time(settings))
+        self.form.setRowVisible(self.path_editor, index == MOTION_PATH)
+        self.path_editor.canvas.setVisible(index == MOTION_PATH)
+        if index == MOTION_PATH:
+            self.path_editor.load(settings)
+        settings = settings[:5]
+        for field in (self.key_controls, self.key_duration):
+            self.form.setRowVisible(field, index == COLOR_DISSOLVE)
+        self.screen.setCursor(
+            Qt.CrossCursor if index == COLOR_DISSOLVE else Qt.ArrowCursor
+        )
+        self.form.setRowVisible(
+            self.amount, index in FILTERS and index not in (PIXELATE, COLOR_DISSOLVE)
+        )
         row = self.stack_list.currentRow()
         grid = (
             next(
@@ -306,6 +465,16 @@ class MotionDialog(QDialog):
         self.form.labelForField(self.pixel_size).setText(
             "Start size" if index == PIXELATE else "Pixel size"
         )
+        if index == MOTION_PATH:
+            return
+        if index == COLOR_DISSOLVE:
+            _, rgb, tolerance, start, duration = settings
+            self.key_preview.setCurrentIndex(0)
+            self.pick_color(QColor.fromRgb(rgb))
+            self.tolerance.setValue(tolerance)
+            self.key_start.setValue(start)
+            self.key_duration.setValue(duration)
+            return
         if index in FILTERS:
             _, label, unit, _, maximum = FILTERS[index]
             self.form.labelForField(self.amount).setText(label)
@@ -351,7 +520,17 @@ class MotionDialog(QDialog):
         self.changed()
 
     def values(self):
-        index = self.effects.currentIndex()
+        index = self.kind
+        if index == MOTION_PATH:
+            return self.path_editor.values()
+        if index == COLOR_DISSOLVE:
+            return (
+                index,
+                int(self.key_swatch.color[1:], 16),
+                self.tolerance.value(),
+                self.key_start.value(),
+                self.key_duration.value(),
+            )
         if index == PIXELATE:
             mode = self.pixel_mode.currentIndex()
             return (
@@ -405,9 +584,33 @@ class MotionDialog(QDialog):
         settings = self.values()
         row = self.stack_list.currentRow()
         if settings and row >= 0:
-            self.stack[row] = settings
-            self.stack_list.item(row).setText(NAMES[settings[0]])
-        if settings and settings[0] == PIXELATE:
+            delay = self.key_start.value()
+            self.stack[row] = (
+                (*settings, delay) if delay and settings[0] not in (COLOR_DISSOLVE, MOTION_PATH) else settings
+            )
+            entry = self.stack_list.item(row)
+            entry.setText(self.entry_label(row))
+            entry.setToolTip(f"{NAMES[settings[0]]} • Starts at {delay:g} s")
+        if settings and settings[0] == MOTION_PATH:
+            note = "Click to add a point. Drag numbers to move them."
+            if settings[2]:
+                note += " Drag the gold squares to adjust the curve."
+            note += f" {settings[1] / (settings[4] - 1):.2f} s per segment."
+            length = self.timing_fields[0].value() if self.timing_fields else self.timing[0]
+            if settings[5] < length < settings[5] + settings[1]:
+                note += " The clip ends before the last point."
+        elif settings and settings[0] == COLOR_DISSOLVE:
+            _, _, tol, start, duration = settings
+            self.tolerance_value.setText(str(tol))
+            length = (
+                self.timing_fields[0].value() if self.timing_fields else self.timing[0]
+            )
+            note = f"Click a color in the preview. Dissolve from {start:g} to {start + duration:g} s."
+            if start >= length:
+                note += " Start is outside this clip."
+            elif start + duration > length:
+                note += " The clip ends before the dissolve finishes."
+        elif settings and settings[0] == PIXELATE:
             _, start, mode, span, end = settings
             self.span.setEnabled(bool(mode))
             self.end_size.setEnabled(bool(mode))
@@ -423,6 +626,8 @@ class MotionDialog(QDialog):
             note = (
                 "Dissolve reveals the layers underneath in square blocks. Transition time is limited to the clip length."
                 if settings[0] == DISSOLVE
+                else "Applies to the combined clip."
+                if self.clip_inputs is not None
                 else "Applies to this layer before motion and compositing."
             )
         elif settings and settings[0] >= ROTATE:
@@ -437,12 +642,13 @@ class MotionDialog(QDialog):
                     if self.timing_fields
                     else self.timing[0]
                 )
+                length = max(0, length - self.key_start.value())
                 span = min(seconds, length / (2 if index == SPIRAL_BOTH else 1))
                 note = f"{span:g} s per spiral • {abs(turns):g} turns"
                 if span < seconds:
                     note += " (shortened to fit)"
                 note += "\n" + (
-                    "The clip spins throughout playback."
+                    "Spin begins at the start time."
                     if rpm
                     else "This spiral adds no spin."
                 )
@@ -455,7 +661,11 @@ class MotionDialog(QDialog):
                     "\nLower the frequency or raise the motion limits for more travel."
                 )
         else:
-            note = "Use + to add animations. Select a row to adjust its settings."
+            note = "Choose Add Animation/Effect to append another entry. Select a row below the preview to edit it."
+        if settings and settings[0] != COLOR_DISSOLVE:
+            length = self.timing_fields[0].value() if self.timing_fields else self.timing[0]
+            if self.key_start.value() >= length:
+                note = "Start is outside this clip. " + note
         self.note.setText(note)
         self.delay.start(180)
 
@@ -509,6 +719,30 @@ class MotionDialog(QDialog):
 
         proc.readyReadStandardOutput.connect(frame)
         proc.finished.connect(finished)
+        stack = self.stack.copy()
+        row = self.stack_list.currentRow()
+        if row >= 0 and stack[row][0] == COLOR_DISSOLVE:
+            mode = self.key_preview.currentIndex()
+            if mode == 1:
+                stack = stack[:row]
+            elif mode == 2:
+                # Force the completed color key only in this preview.
+                stack[row] = (*stack[row][:3], -1, 1)
+        combined = pack(stack)
+        values = self.base + combined
+        if self.clip_inputs is not None:
+            from composition import Extras, split_stack, group_pose, layer_groups, clip_fx
+
+            pose, layers = split_stack(self.clip_inputs)
+            group = group_pose(self.clip_inputs)
+            groups = list(layer_groups(self.clip_inputs))
+            if self.group_index is not None:
+                lo, hi, _ = groups[self.group_index]
+                groups[self.group_index] = (lo, hi, combined)
+                combined = clip_fx(self.clip_inputs)
+            values = (*pose, Extras(layers, self.color, combined, group, tuple(groups)))
+            if not combined and not layers and not group:
+                values = pose
         proc.start(
             get_ffmpeg_exe(),
             args(
@@ -518,7 +752,7 @@ class MotionDialog(QDialog):
                 True,
                 self.color,
                 self.timing_fields[0].value() if self.timing_fields else self.timing[0],
-                self.base + self.combined(),
+                values,
                 self.fit,
             ),
         )

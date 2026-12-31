@@ -38,6 +38,10 @@ class Revision:
 def describe(old, new):
     (a, t, d), layers, old_bg, old_names, _ = old
     (b, u, e), more, bg, names = new
+    if b != a and Path(b).parent.name == "Flattened":
+        return "Flatten clip"
+    if old_names[1].get("pose") != names[1].get("pose"):
+        return "Transform all layers"
     if old_bg != bg:
         return "Clip background"
     if len(layers) != len(more):
@@ -76,6 +80,14 @@ def describe(old, new):
         if pose[3:5] != old_pose[3:5]:
             return "Skew layer"
         return "Move layer"
+    if old_names[1].get("clip") != names[1].get("clip"):
+        return "Rename clip"
+    if old_names[1].get("groups") != names[1].get("groups"):
+        return "Layer groups"
+    if old_names[1].get("stack") != names[1].get("stack"):
+        return "Clip effects"
+    if old_names[1] != names[1]:
+        return "Rename animation or effect"
     if old_names != names:
         return "Rename layer"
     return "Edit clip"
@@ -94,7 +106,8 @@ def capture(w, previous, limit):
             item.setData(CLIP_ID, uid)
         ids.append(uid)
         names = project["layer_names"][i] if project.get("layer_names") else []
-        state = (row, extra_rows(project, i), background(project, i), names)
+        labels = project["clip_data"][i] if project.get("clip_data") else {}
+        state = (row, extra_rows(project, i), background(project, i), (names, labels))
         old = previous.tracks.get(uid) if previous else None
         if old is None:
             track = Track(((*state, "Initial clip"),), 0)
@@ -114,6 +127,13 @@ def capture(w, previous, limit):
                 + f" {abs(delta)} clip"
                 + ("s" if abs(delta) > 1 else "")
             )
+            if delta < 0 and any(
+                len(track.versions[track.cursor][1])
+                > len(previous.tracks[uid].versions[previous.tracks[uid].cursor][1])
+                for uid, track in tracks.items()
+                if uid in previous.tracks
+            ):
+                label = "Merge clips"
         elif tuple(ids) != previous.ids:
             label = "Reorder clips"
         elif label == "Initial show":
@@ -122,6 +142,7 @@ def capture(w, previous, limit):
                     name
                     for key, name in (
                         ("name", "Rename show"),
+                        ("cards", "Change title card"),
                         ("fit", "Framing"),
                         ("snap", "Snap interval"),
                         ("padding", "Show background"),

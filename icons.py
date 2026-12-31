@@ -18,6 +18,10 @@ hotkeys = {
     "Settings": "Ctrl+,",
 }
 paths = {
+    "Group layers": "M3 3h12v12H3z M9 9h12v12H9z",
+    "Clip timing": "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 6v6l4 2",
+    "Fit inside circle": "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M6 7h12v10H6z",
+    "Use full width": "M2 5h20v14H2zM5 12h14m-3-3 3 3-3 3M8 9l-3 3 3 3",
     "Eyedropper":"M15 8l4-5a2 2 0 0 1 3 3l-5 4 M10 5l9 9 M12 7 3 16l-1 6 6-1 9-9 M6 14l4 4",
     "Swap foreground and background":"M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5",
     "Undo clip": "M19 12H5m6-6-6 6 6 6",
@@ -33,11 +37,13 @@ paths = {
     "Remove layer": "M4 12h16",
     "Raise layer": "M12 20V4m-7 7 7-7 7 7",
     "Lower layer": "M12 4v16m-7-7 7 7 7-7",
+    "Select all layers": "M3 7V3h4m10 0h4v4m0 10v4h-4M7 21H3v-4M7 12l3 3 7-7",
     "Show all borders": "M3 3h13v13H3zM8 16v5h13V8h-5",
     "Settings": "M10 2h4l.5 3 2 .9 2.6-1.5 2 3.5-2.4 2 .1 3.4 2.3 2-2 3.5-3-1.1-1.6.9-.5 3.4h-4l-.5-3.4-1.6-.9-3 1.1-2-3.5 2.3-2 .1-3.4-2.4-2 2-3.5 2.6 1.5 2-.9z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0",
     "Keyboard shortcuts": "M2 5h20v14H2z M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8",
     "New show": "M5 2h9l5 5v15H5zM14 2v6h5M9 14h6M12 11v6",
     "Add display": "M2 4h18v11H2z M8 19h5 M11 15v4M19 15v8M15 19h8",
+    "Rename display": "M9 3h6m-3 0v18m-3 0h6M8 7H2v10h6m8-10h6v10h-6",
     "Edit display": "M4 16L17 3l4 4L8 20l-5 1zM14 6l4 4",
     "Remove display": "M4 6h16 M9 6V3h6v3 M6 6l1 15h10l1-15M10 10v7M14 10v7",
     "Cancel": "M5 5l14 14M19 5L5 19",
@@ -85,6 +91,10 @@ paths["Check for updates"] = paths["Refresh display"]
 paths["Install update"] = paths["Export silent MP4"]
 paths["Swap foreground and background"] = "M2 7h10q5 0 5 5v10M7 2 2 7l5 5M12 17l5 5 5-5"
 paths["Refresh library"] = paths["Refresh display"]
+paths["Merge clips"] = "M3 4h6v5H3zM15 4h6v5h-6zM6 10v3h12v-3M12 13v3M7 16h10v5H7z"
+paths["Add clip"] = paths["Add layer"]
+paths["Remove clip"] = paths["Remove layer"]
+paths["Chain show"] = paths["Link original"]
 paths["Insert clip"] = "M3 4h18v16H3zM8 4v16M12 12h6m-3-3v6"
 paths["Show settings"] = (
     "M3 6h5m4 0h9M3 12h10m4 0h4M3 18h3m4 0h11M8 4h4v4H8zM13 10h4v4h-4zM6 16h4v4H6z"
@@ -101,6 +111,10 @@ hints = {
     "Show settings": "Show settings • Framing, default background, snap and new clip timing",
     "Inherit background": "Use the show background for this clip",
     "Save clip": "Save this entire clip with its layers and effects to Clip Library",
+    "Merge clips": "Merge clips • Ctrl-click or Shift-click clips, then arrange their layer order",
+    "Add clip": "Add clips to this show or after the selected clip",
+    "Remove clip": "Remove the selected clip or chained show from Preview",
+    "Chain show": "Chain show • Append an editable copy to Preview",
     "Insert clip": "Insert an editable copy after the selected Preview clip",
     "Add media layer": "Add an image, GIF or video over this clip",
     "Add text layer": "Add a text layer over this clip",
@@ -108,6 +122,7 @@ hints = {
     "Center layer": "Center the selected layer",
     "Reset transform": "Reset the selected layer’s position, scale, rotation and skew",
     "Duplicate clip": "Duplicate the entire clip with its layers • Ctrl+D",
+    "Select all layers": "Select all layers in this clip • Ctrl+A",
     "Show all borders": "Deselect the layer and show all layer borders",
     "Clear Preview": "Clear Preview • Remove every clip from the Preview timeline",
     "Clear show": "Clear show • Stop playback and remove all files from the active display",
@@ -116,7 +131,7 @@ hints = {
     "Clear": "Reset padding to clear",
     "Test Live": "Test Live • Temporarily cue stored clips without uploading. Stop restores the previous playback mode.",
     "Pause": "Pause local preview",
-    "Play": "Play preview on this PC",
+    "Play": "Preview the selected clip or show on this PC",
     "Both": "Both • Preview on the PC and play on the MS52",
     "Preview": "Preview • Play only on this PC",
     "Stop": "Stop preview or end Test Live and restore previous playback",
@@ -127,7 +142,7 @@ hints = {
     "Remove": "Remove selected clip from your show",
     "Restore Wi-Fi": "Disconnect from fan and restore previous Wi-Fi",
     "Copy playlist from MS52": "Copy to Preview • Load the entire Live playlist for editing, keeping its order and durations. The display keeps playing.",
-    "Publish": "Publish • Save Preview locally and replace the selected display’s Live playlist with these clips after confirmation.",
+    "Publish": "Publish the entire show • All clips and nested shows replace Live after confirmation, regardless of selection.",
     "↑ Take Live": "Take the timeline live using timed playback from this PC",
     "↓ Back to Preview": "Return to preview or recall the last live show",
     "Play selected": "Play selected fan item once",

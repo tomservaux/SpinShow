@@ -5,7 +5,7 @@ import re
 from PySide6.QtGui import QImageReader
 from backdrop import fill_filter
 from clip_transform import spatial_filter
-from composition import preview_args, split_stack, palette
+from composition import preview_args, layered, palette
 from PySide6.QtCore import Qt, QObject, QProcess, QTimer
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QLabel, QApplication
 from PySide6.QtGui import QColor, QImage, QPixmap, QCursor, QPainter, QPainterPath
@@ -15,12 +15,12 @@ from imageio_ffmpeg import get_ffmpeg_exe
 
 
 def args(path, offset, size, animate, color, duration, values=(), fit=False):
-    if split_stack(values)[1]:
+    if layered(values):
         return preview_args(path, offset, size, animate, color, duration, values, fit)
     side = round(size * (450 if fit else 638) / 672)
     vf = (
         f"fps=12,{spatial_filter(side, size, values, 12, duration=duration)},"
-        f"split[a][b];[a]{fill_filter(color, size)}[bg];[bg][b]overlay=shortest=1,format=rgb24"
+        f"split[a][b];[a]{fill_filter(color, size)}[bg];[bg][b]overlay=format=rgb:shortest=1,format=rgb24"
     )
     if not animate:
         vf = vf.removeprefix("fps=12,")
@@ -248,7 +248,7 @@ class Previews(QObject):
         if self.get(i):
             self.image.setPixmap(rounded(self.get(i)))
         path, offset, color, _, still, scale, fit = key
-        still = still and len(scale) <= 6 and not split_stack(scale)[1]
+        still = still and len(scale) <= 6 and not layered(scale)
         self.decoder = proc = QProcess(self)
         buf = bytearray()
 

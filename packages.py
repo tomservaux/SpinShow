@@ -5,6 +5,7 @@ from pathlib import Path
 from copy import deepcopy
 from composition import all_rows, extra_rows
 from clip_transform import valid_timing
+from motion import motions, valid_motion
 from PySide6.QtGui import QColor
 
 
@@ -26,6 +27,12 @@ def metadata(path, thumbnail=False):
         return doc
 
 
+def package_rows(doc):
+    yield from all_rows(doc)
+    for card in doc.get("cards", {}).values():
+        yield from all_rows(card)
+
+
 def validate(doc, clip=False):
     if (
         not isinstance(doc, dict)
@@ -35,7 +42,35 @@ def validate(doc, clip=False):
         raise ValueError("Invalid show settings")
     if clip and len(doc["items"]) != 1:
         raise ValueError("Expected one clip")
-    for key in ("layers", "backgrounds", "layer_names"):
+    if "cards" in doc:
+        if clip or not isinstance(doc["cards"], dict):
+            raise ValueError("Invalid title cards")
+        for card in doc["cards"].values():
+            validate(card, True)
+    if "clip_ids" in doc:
+        ids = doc["clip_ids"]
+        if (
+            not isinstance(ids, list)
+            or len(ids) != len(doc["items"])
+            or not all(isinstance(uid, str) and uid for uid in ids)
+            or len(set(ids)) != len(ids)
+        ):
+            raise ValueError("Invalid clip identities")
+    if "chains" in doc:
+        chains = doc["chains"]
+        if not isinstance(chains, list) or len(chains) != len(doc["items"]):
+            raise ValueError("Invalid show branches")
+        for path in chains:
+            if not isinstance(path, list) or len(path) > 32:
+                raise ValueError("Invalid show nesting")
+            for pair in path:
+                if (
+                    not isinstance(pair, list)
+                    or len(pair) != 2
+                    or not all(isinstance(value, str) and value for value in pair)
+                ):
+                    raise ValueError("Invalid show branch")
+    for key in ("layers", "backgrounds", "layer_names", "clip_data"):
         if key in doc and len(doc[key]) != len(doc["items"]):
             raise ValueError(f"Invalid {key}")
     for color in [doc.get("padding", "clear"), *doc.get("backgrounds", [])]:
@@ -48,6 +83,58 @@ def validate(doc, clip=False):
     if "timing" in doc and (len(doc["timing"]) != 4 or not valid_timing(doc["timing"])):
         raise ValueError("Invalid defaults")
     for i, (path, times, _) in enumerate(doc["items"]):
+        if "clip_data" in doc:
+            labels = doc["clip_data"][i]
+            if not isinstance(labels, dict) or not isinstance(
+                labels.get("clip", ""), str
+            ):
+                raise ValueError("Invalid clip name")
+            if "pose" in labels:
+                pose = labels["pose"]
+                if (
+                    not isinstance(pose, list)
+                    or len(pose) != 6
+                    or not valid_timing([*times[:4], 0, *pose])
+                ):
+                    raise ValueError("Invalid clip transform")
+            groups = labels.get("groups", [])
+            if not isinstance(groups, list):
+                raise ValueError("Invalid layer groups")
+            used = set()
+            layer_count = 1 + len(extra_rows(doc, i))
+            for group in groups:
+                if not isinstance(group, dict) or not isinstance(group.get("name"), str):
+                    raise ValueError("Invalid group name")
+                ids = group.get("members")
+                if (not isinstance(ids, list) or len(ids) < 2
+                        or not all(type(i) is int and 0 <= i < layer_count for i in ids)
+                        or ids != list(range(ids[0], ids[-1]+1)) or used.intersection(ids)):
+                    raise ValueError("Invalid grouped layers")
+                used.update(ids)
+            for stack in [labels.get("stack", []), *(group.get("stack") for group in groups)]:
+                if not isinstance(stack, list) or any(
+                    not isinstance(pair, list)
+                    or len(pair) != 2
+                    or not isinstance(pair[0], str)
+                    or not isinstance(pair[1], list)
+                    or not valid_motion(pair[1])
+                    for pair in stack
+                ):
+                    raise ValueError("Invalid clip effects")
+            if "effects" in labels:
+                aliases = labels["effects"]
+                tails = [times[4:]] + [row[1] for row in extra_rows(doc, i)]
+                if (
+                    not isinstance(aliases, list)
+                    or len(aliases) != len(tails)
+                    or any(
+                        not isinstance(names, list)
+                        or len(names) != len(motions(tail[7:]))
+                        or not all(isinstance(name, str) for name in names)
+                        for names, tail in zip(aliases, tails)
+                    )
+                ):
+                    raise ValueError("Invalid effect names")
         if "layer_names" in doc:
             names = doc["layer_names"][i]
             if (
@@ -76,13 +163,18 @@ def write_package(path, project, library, *, allow_missing=False, thumb=None):
     refs = [r[0] if r[0].startswith("ms52://") else None for r in doc["items"]]
     if any(refs):
         doc["display_references"] = refs
+    if path.suffix.lower() == ".spinshow":
+        from uuid import uuid4
+
+        doc["clip_versions"] = [uuid4().hex for _ in doc["items"]]
+        doc.setdefault("clip_ids", [uuid4().hex for _ in doc["items"]])
     doc["format_version"] = 1
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         temp = Path(tmp) / "package"
         members = {}
         with zipfile.ZipFile(temp, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as z:
-            for row in all_rows(doc):
+            for row in package_rows(doc):
                 file = Path(library.local_source(row[0]))
                 if not file.is_file():
                     if allow_missing and row[0].startswith("ms52://"):
@@ -113,10 +205,14 @@ def unpack(path, library):
         stream.seek(0)
         with zipfile.ZipFile(stream) as z:
             doc = json.loads(small(z, "project.json"))
+            if path.suffix.lower() == ".spinshow" and "clip_ids" not in doc:
+                doc["clip_ids"] = [
+                    f"{key}-{i}" for i in range(len(doc.get("items", [])))
+                ]
             validate(doc, path.suffix.lower() == ".spinclip")
             media = {}
             root = cache / key
-            for row in all_rows(doc):
+            for row in package_rows(doc):
                 name = row[0]
                 if name.startswith("ms52://"):
                     if path.suffix.lower() == ".spinclip":

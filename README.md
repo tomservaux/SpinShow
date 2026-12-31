@@ -4,7 +4,13 @@
 
 [Download installers](https://github.com/tomservaux/SpinShow/releases/latest) · [Installation](docs/INSTALL.md) · [User guide](docs/GUIDE.md) · [Build and test](docs/BUILD.md) · [GPL-3.0](LICENSE)
 
-![SpinShow showing a fox with editable Pixelate and Dissolve effects, an offline Live panel and an eight-second Preview timeline](docs/workspace.png)
+![SpinShow showing a fox with editable Pixelate and Dissolve effects, an eight-second Preview timeline](docs/workspace.png)
+
+## New in 0.1.3
+
+Select layers and press **Ctrl+G** to give them one set of handles and a shared animation stack. Right-click the group, choose **Add Animation/Effect**, then choose **Motion Path**. Drag points to trace the route. Choose **Direct** for straight lines or **Bézier** for curves. Every child stays editable.
+
+[Work with groups](docs/GUIDE.md#layer-groups) · [Design a path](docs/GUIDE.md#motion-paths) · [Release notes](docs/RELEASES.md)
 
 ## Choose a build
 
@@ -23,7 +29,7 @@ From SpinShow 0.1.0 onward, open **Settings → Updates** to check GitHub and in
 
 1. Open SpinShow. A clean installation starts with no display profiles.
 2. Drag [Ember.spinclip](examples/Ember.spinclip) from the installed examples folder onto the mint Preview timeline. Press **Space** to play.
-3. Stop playback. Open **Layers** and expand **Ember fox**. Double-click **Pixelate**. Change its end size, then choose the check mark.
+3. Stop playback. In **Show**, expand the clip and then **Ember fox**. Double-click **Pixelate**. Change its end size, then choose the check mark.
 4. Drag the playhead. **Dissolve** follows the changing pixel grid. The orbit stays visible on its own layer.
 5. Name the show and press **Ctrl+S**. Reopen the resulting `.spinshow` to keep editing, or export a silent MP4.
 
@@ -32,9 +38,9 @@ From SpinShow 0.1.0 onward, open **Settings → Updates** to check GitHub and in
 ## What you can make
 
 - **Layered scenes.** Mix images, video, GIFs, multiline text and emoji. Pick colors from the app, remove a background across the image or isolate a subject locally.
-- **Animated graphics.** Stack rotation, spiral, zoom, pan, stretch, pixelation, blur and patterned dissolves. Move, scale, skew and rotate with on-canvas handles and alignment guides.
-- **Timed shows.** Drag, trim, reorder, snap and scrub clips. Set individual durations, fades and crossfades. Reuse complete clips across projects and step through clip or show history.
-- **Display management.** Pair multiple displays, choose one active fan, inspect its playlist, cache available sources and publish individual clips with progress feedback.
+- **Animated graphics.** Combine paths, rotation, spirals, zooms, blur, animated pixelation, color removal and patterned dissolves. Set each start time independently. Move, scale, skew and rotate with on-canvas handles and alignment guides.
+- **Timed shows.** Chain shows, create title cards, merge clips, trim, snap and scrub. Click the clock beside the Preview status to show timing controls. Set individual durations, fades and crossfades. Reuse complete clips across projects and step through clip or show history.
+- **Display management.** Pair multiple displays, choose one active fan, inspect its playlist, cache available sources and publish the full show as separate files with progress feedback.
 
 ## Connect a fan
 
@@ -42,10 +48,11 @@ On Linux, save the fan’s Wi-Fi in NetworkManager first. Open the **gear beside
 
 | Action | Effect on the physical display |
 | --- | --- |
-| Play, edit, save or export | Local only |
+| Play, edit, save or export | Local only. Play previews the selected clip or show. |
 | Copy to Preview | Reads the playlist and matches available local media |
 | Test Live | Temporarily cues compatible clips already stored on the fan |
-| Publish | After confirmation, replaces the live files and starts the new show |
+| Publish in Show | Replaces Live with the entire top-level show after confirmation, regardless of the preview selection |
+| Publish in Show Library | Publishes the selected saved show after confirmation while preserving the open draft |
 | Clear Live | Deletes the display files after confirmation |
 
 > **Keep your originals.** The MS52 returns playlist metadata but cannot supply the original videos through SpinShow. Review the local backup before replacing or clearing the live playlist. An interrupted upload can leave the display empty or partially populated.

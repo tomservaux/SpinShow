@@ -86,15 +86,130 @@ class Controls(unittest.TestCase):
             self.assertAlmostEqual(w.fanstrip.position, 15)
             self.assertEqual(w.fanstrip.total, 20)
         wait()
-        self.assertEqual(w.copy_up.parentWidget(), w.load_playlist.parentWidget())
-        self.assertEqual(w.copy_up.y(), w.load_playlist.y())
-        self.assertTrue(0 < w.copy_up.x() - w.load_playlist.geometry().right() < 20)
+        w.tabs.setCurrentWidget(w.layers.page)
+        self.assertTrue(w.copy_up.isVisible())
+        self.assertFalse(w.load_playlist.isVisible())
+        w.tabs.setCurrentWidget(w.docks.pages["Live"])
+        self.assertFalse(w.copy_up.isVisible())
+        self.assertTrue(w.load_playlist.isVisible())
+        w.tabs.setCurrentWidget(w.history_panel)
+        self.assertFalse(w.copy_up.isVisible())
+        self.assertFalse(w.load_playlist.isVisible())
         self.assertGreater(w.copy_up.width(), w.load_playlist.width())
         self.assertGreater(
             w.copy_up.iconSize().width(), w.load_playlist.iconSize().width()
         )
         self.assertIn("Copy to Preview", w.load_playlist.toolTip())
         self.assertIn("replace", w.copy_up.toolTip())
+
+    def test_color_dissolve_controls(self):
+        from motion_dialog import MotionDialog
+        from layer_filters import COLOR_DISSOLVE
+        from clip_transform import valid_timing
+        from PySide6.QtGui import QColor
+        from PySide6.QtCore import QPoint
+
+        path = self.folder / "key.png"
+        Image.new("RGB", (320, 320), "red").save(path)
+        dlg = MotionDialog(self.w, str(path), [4, 0, 0, 0])
+        dlg.clip_inputs = ()
+        dlg.add_effect(COLOR_DISSOLVE)
+        dlg.show()
+        try:
+            dlg.key_start.setValue(1.25)
+            dlg.key_duration.setValue(0.75)
+            self.assertEqual(
+                (
+                    dlg.tolerance.minimum(),
+                    dlg.tolerance.maximum(),
+                    dlg.tolerance.value(),
+                ),
+                (0, 255, 12),
+            )
+            dlg.key_preview.setCurrentIndex(1)
+
+            def wait_color(red):
+                for _ in range(40):
+                    wait(70)
+                    pix = dlg.screen.pixmap()
+                    if (
+                        not pix.isNull()
+                        and (pix.toImage().pixelColor(160, 160).red() > 180) == red
+                    ):
+                        return
+                self.fail(dlg.screen.text() or "Incorrect key preview")
+
+            wait_color(True)
+            QTest.mouseClick(dlg.screen, Qt.LeftButton, pos=QPoint(164, 164))
+            self.assertEqual(dlg.key_swatch.color, "#ff0000")
+            wait_color(False)
+            dlg.pick_color(QColor("#dc0000"))
+            dlg.tolerance.setValue(0)
+            wait_color(True)
+            dlg.tolerance.setValue(40)
+            wait_color(False)
+            timing = dlg.result_timing()
+            self.assertTrue(valid_timing(timing))
+            self.assertEqual(timing[-5:], [COLOR_DISSOLVE, 0xDC0000, 40, 1.25, 0.75])
+            dlg.key_preview.setCurrentIndex(0)
+            wait_color(True)
+            restored = MotionDialog(self.w, str(path), timing)
+            self.assertEqual(restored.result_timing(), timing)
+            restored.shutdown()
+            restored.deleteLater()
+        finally:
+            dlg.reject()
+            dlg.deleteLater()
+
+    def test_start_times_and_tools(self):
+        from motion import NAMES, motions, defaults, pack, ROTATE
+        from motion_dialog import MotionDialog
+        from layer_filters import INVERT, COLOR_DISSOLVE
+        from effect_tree import entries_for
+        from packages import validate
+        from clip_transform import valid_timing
+        w = self.w
+        path = self.folder / "image.png"
+        Image.new("RGB", (90, 45), "red").save(path)
+        w.insert([str(path)])
+        wait(240)
+        for b in (w.frame_button, w.media_button, w.text_button, w.gif_button,
+                  w.export_button, w.link_button, w.bg_menu):
+            self.assertEqual(b.x(), w.settings_button.x())
+            self.assertTrue(b.isVisible())
+        old = w.mode.currentIndex()
+        w.frame_button.click()
+        self.assertEqual(w.mode.currentIndex(), 1-old)
+        self.assertIn(w.mode.currentText(), w.frame_button.toolTip())
+        dlg = MotionDialog(w, str(path), [5, 0, 0, 0])
+        for kind in range(1, len(NAMES)):
+            dlg.add_effect(kind)
+            self.assertFalse(dlg.key_start.isHidden())
+            self.assertEqual(dlg.key_start.value(), 0)
+            dlg.key_start.setValue(1.25)
+            self.assertTrue(valid_timing(dlg.result_timing()))
+            self.assertEqual(dlg.stack[0][3 if kind == COLOR_DISSOLVE else 5], 1.25)
+            dlg.remove_effect()
+        dlg.add_effect(ROTATE)
+        dlg.key_start.setValue(1.25)
+        dlg.add_effect(INVERT)
+        dlg.key_start.setValue(2)
+        dlg.move_effect(-1)
+        dlg.stack_list.setCurrentRow(1)
+        self.assertEqual(dlg.key_start.value(), 1.25)
+        self.assertEqual(motions(dlg.combined()), dlg.stack)
+        dlg.shutdown()
+        dlg.deleteLater()
+        stack = [["Turn", [*defaults(ROTATE), 1.25]], ["Invert", [*defaults(INVERT), 2]]]
+        w.tree.fx.write(0, 0, stack, 0)
+        wait(250)
+        self.assertEqual(entries_for(w.items.item(0), 0), stack)
+        self.assertEqual(w.tree.leaves[0].child(0).childCount(), 2)
+        w.tree.fx.write(0, -1, stack, 0)
+        wait(240)
+        validate(w.project_data())
+        self.assertEqual(motions(pack(x[1] for x in stack))[1][-1], 2)
+        self.assertFalse(valid_timing([5,0,0,0,0,1,0,0,0,0,0,0,2,1]))
 
     def test_filter_controls(self):
         from motion_dialog import MotionDialog
@@ -165,16 +280,16 @@ class Controls(unittest.TestCase):
         self.assertEqual(timing[-1], 30)
         dlg.shutdown()
         w.layers.write([[str(path), timing[4:], None]], 0)
-        w.tabs.setCurrentWidget(w.layers)
+        w.tabs.setCurrentWidget(w.layers.page)
         wait(180)
         tree = w.layers.list
-        root = tree.topLevelItem(0)
+        root = tree.leaves[0].child(0)
         self.assertEqual(root.childCount(), 2)
         self.assertEqual(root.text(0), "Image 1")
         self.assertTrue(root.toolTip(0).endswith("image.png"))
-        pos = tree.visualItemRect(root).center()
+        pos = tree.visualItemRect(root).topLeft() + QPointF(22, 8).toPoint()
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
-        QTest.mouseDClick(tree.viewport(), Qt.LeftButton, pos=pos)
+        QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
         wait()
         field = tree.findChild(QLineEdit)
         self.assertTrue(field and field.isVisible())
@@ -200,12 +315,218 @@ class Controls(unittest.TestCase):
         w.layers.up.click()
         self.assertEqual(w.layers.animation, 0)
         w.layers.minus.click()
-        self.assertEqual(tree.topLevelItem(0).childCount(), 1)
+        self.assertEqual(tree.leaves[0].child(0).childCount(), 1)
         self.assertEqual(rows(w.items.currentItem())[0][1][7], 1)
         w.layers.append([str(path)])
         w.layers.reorder(-1)
         self.assertEqual(w.layers.name(1), "Badge")
         wait(180)
+
+    def test_motion_path_editor(self):
+        from motion import MOTION_PATH, motions
+        from motion_dialog import MotionDialog
+        from packages import validate, write_package, load_saved
+        from PySide6.QtCore import QPoint
+        from effect_tree import entries_for
+        w = self.w
+        file = self.folder / "sample.png"
+        Image.new("RGB",(60,80),"red").save(file)
+        w.insert([str(file)])
+        w.layers.append([str(file)])
+        wait(240)
+        self.assertTrue(w.timing_panel.isHidden())
+        w.timing_toggle.click()
+        self.assertTrue(w.timing_panel.isVisible())
+        w.timing[1].setValue(.25)
+        w.timing_toggle.click()
+        self.assertEqual(w.sequence()[0][2], .25)
+        d = MotionDialog(w, str(file), [6,0,0,0])
+        d.show()
+        d.effects.setCurrentIndex(MOTION_PATH)
+        e = d.path_editor
+        self.assertTrue(e.canvas.isVisible())
+        d.key_start.setValue(.4)
+        e.duration.setValue(2)
+        e.curve.setCurrentIndex(1)
+        wait(80)
+        QTest.mouseClick(e.canvas, Qt.LeftButton, pos=QPoint(100,230))
+        self.assertEqual(len(e.points),4)
+        e.up.click()
+        self.assertEqual(e.index,2)
+        e.minus.click()
+        self.assertEqual(len(e.points),3)
+        e.select(1)
+        def drag(point):
+            end = point + QPoint(10, 15)
+            QTest.mousePress(e.canvas, Qt.LeftButton, pos=point)
+            QTest.mouseMove(e.canvas,end)
+            QTest.mouseRelease(e.canvas, Qt.LeftButton, pos=end)
+        drag(list(e.canvas.knots())[1][0].toPoint())
+        self.assertGreater(e.points[1][0],150)
+        old = e.points[1][2:]
+        drag(list(e.canvas.knots())[1][1].toPoint())
+        self.assertNotEqual(e.points[1][2:],old)
+        timing = d.result_timing()
+        self.assertEqual(motions(timing[11:])[0],d.values())
+        d.reject()
+        d.deleteLater()
+        w.layers.write([[str(file),timing[4:],None],[str(file),[],None]],0)
+        w.tree.setCurrentItem(w.tree.leaves[0])
+        def add(dialog):
+            self.assertIsNotNone(dialog.clip_inputs)
+            dialog.add_effect(MOTION_PATH)
+            dialog.shutdown()
+            return 1
+        with patch.object(MotionDialog,"exec",add):
+            w.animate_button.click()
+        wait(200)
+        self.assertEqual(entries_for(w.items.item(0),-1)[0][1][0], MOTION_PATH)
+        doc = w.project_data()
+        validate(doc)
+        archive = self.folder / "Path.spinshow"
+        write_package(archive,doc,w.library)
+        saved = load_saved(archive,w.library)
+        self.assertEqual(saved["items"][0][1][11:],timing[11:])
+        self.assertEqual(saved["clip_data"],doc["clip_data"])
+
+    def test_layer_groups(self):
+        from layers import groups, rows
+        from effect_tree import entries_for
+        from motion_dialog import MotionDialog
+        from motion import ROTATE
+        from layer_filters import OPACITY
+        from packages import validate, write_package, load_saved
+        from PySide6.QtWidgets import QMenu
+
+        w = self.w
+        stack = []
+        for i, color in enumerate(("red", "green", "blue", "gold")):
+            path = self.folder / (color+".png")
+            Image.new("RGB", (50,50),color).save(path)
+            stack.append([str(path), [0,.2,i*110-165,0,0,0,0],None])
+        w.insert([stack[0][0]])
+        w.layers.write(stack, 0)
+        wait(300)
+        item = w.items.currentItem()
+        w.layers.select_many({0,2}, 2)
+        QTest.keyClick(w.tree, Qt.Key_G, Qt.ControlModifier)
+        wait(280)
+        self.assertEqual(groups(item),[dict(name="Group 1",members=[1,2],stack=[])])
+        self.assertEqual(rows(item),[stack[1],stack[0],stack[2],stack[3]])
+        self.assertEqual(w.layers.index, -2)
+        self.assertEqual(len(w.view.controls),11)
+        leaf = w.tree.leaves[0]
+        node = leaf.group_nodes[-2]
+        self.assertIs(node, w.tree.currentItem())
+        self.assertIs(leaf.layer_nodes[1].parent(),node)
+        w.tree.commit_name(node,"Pair")
+        self.assertEqual(groups(item)[0]["name"],"Pair")
+        menu = QMenu(w)
+        w.layers.group_actions(menu)
+        def add(dialog):
+            self.assertEqual(dialog.group_index,0)
+            dialog.add_effect(ROTATE)
+            dialog.key_start.setValue(.35)
+            dialog.add_effect(OPACITY)
+            dialog.amount.setValue(45)
+            dialog.shutdown()
+            return 1
+        with patch.object(MotionDialog,"exec",add):
+            next(a for a in menu.actions() if a.text()=="Add Animation/Effect").trigger()
+        wait(300)
+        effects = entries_for(item,-2)
+        self.assertEqual([e[1][0] for e in effects],[ROTATE,OPACITY])
+        self.assertFalse(entries_for(item,-1))
+        self.assertFalse(entries_for(item,1))
+        branch = w.tree.leaves[0].group_nodes[-2]
+        self.assertEqual(branch.childCount(),4)
+        w.tree.commit_name(branch.child(2),"Turning")
+        self.assertEqual(entries_for(item,-2)[0][0],"Turning")
+        w.tree.setCurrentItem(branch.child(0))
+        self.assertEqual(w.layers.index,2)
+        w.tree.setCurrentItem(branch)
+        self.assertEqual(w.layers.multiple,{1,2})
+        w.layers.reorder(1)
+        wait(250)
+        self.assertEqual(groups(item)[0]["members"],[2,3])
+        doc = w.project_data()
+        validate(doc)
+        output = self.folder/"group.spinshow"
+        write_package(output,doc,w.library)
+        reopened = load_saved(output,w.library)
+        self.assertEqual(reopened["clip_data"],doc["clip_data"])
+        with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
+            QTest.keyClick(w.tree, Qt.Key_G, Qt.ControlModifier | Qt.ShiftModifier)
+        wait(180)
+        self.assertEqual(groups(item),[])
+        self.assertEqual(len(rows(item)),4)
+        w.keys.history(False)
+        wait(350)
+        self.assertEqual(groups(w.items.currentItem())[0]["name"],"Pair")
+        self.assertEqual(len(entries_for(w.items.currentItem(),-2)),2)
+        w.layers.select(-2)
+        QTest.keyClick(w.tree, Qt.Key_D, Qt.ControlModifier)
+        wait(240)
+        self.assertEqual(len(groups(w.items.currentItem())),2)
+        self.assertEqual(entries_for(w.items.currentItem(),-3),entries_for(w.items.currentItem(),-2))
+        self.assertEqual(groups(w.items.currentItem())[1]["members"],[4,5])
+        validate(w.project_data())
+
+    def test_layer_add_menu(self):
+        from motion_dialog import MotionDialog
+        from motion import ROTATE
+        from layer_filters import BLUR
+        from effect_tree import entries_for
+        from PySide6.QtWidgets import QMenu
+        from packages import validate, write_package, load_saved
+        from layers import rows
+
+        w = self.w
+        path = self.folder / "sample.png"
+        Image.new("RGB", (100, 90), "blue").save(path)
+        w.insert([str(path)])
+        w.layers.append([str(path)])
+        wait(250)
+        item = w.items.currentItem()
+        menu = QMenu(w)
+        w.layers.add_motion_action(menu)
+        action = menu.actions()[0]
+        self.assertEqual(action.text(), "Add Animation/Effect")
+        def add_pair(dialog):
+            self.assertEqual(dialog.stack_list.currentRow(), -1)
+            dialog.effects.setCurrentIndex(ROTATE)
+            dialog.key_start.setValue(.75)
+            dialog.effects.setCurrentIndex(BLUR)
+            dialog.key_start.setValue(2.5)
+            self.assertEqual(dialog.stack_list.count(), 2)
+            self.assertIn("0.75 s", dialog.stack_list.item(0).text())
+            dialog.shutdown()
+            return 1
+        with patch.object(MotionDialog, "exec", add_pair):
+            action.trigger()
+        wait(230)
+        saved = entries_for(item, 1)
+        self.assertEqual([v[0] for _, v in saved], [ROTATE, BLUR])
+        self.assertEqual([v[5] for _, v in saved], [.75, 2.5])
+        self.assertEqual(entries_for(item, 0), [])
+        self.assertEqual(w.tree.leaves[0].child(0).childCount(), 2)
+        def append(dialog):
+            self.assertEqual(dialog.stack_list.currentRow(), -1)
+            dialog.effects.setCurrentIndex(ROTATE)
+            dialog.key_start.setValue(3)
+            dialog.shutdown()
+            return 1
+        with patch.object(MotionDialog, "exec", append):
+            action.trigger()
+        wait(200)
+        self.assertEqual(entries_for(item, 1)[:2], saved)
+        self.assertEqual(entries_for(item, 1)[2][1][-1], 3)
+        self.assertTrue(w.tree.leaves[0].child(0).isExpanded())
+        project = w.project_data()
+        validate(project)
+        file = self.folder / "motion.spinshow"
+        write_package(file, project, w.library)
+        self.assertEqual(load_saved(file, w.library)["layers"][0][0][1], rows(item)[1][1])
 
     def test_spiral_settings(self):
         from motion_dialog import MotionDialog
@@ -232,6 +553,465 @@ class Controls(unittest.TestCase):
         self.assertTrue(valid_timing(restored.result_timing()))
         dialog.shutdown()
         restored.shutdown()
+
+    def test_box_select(self):
+        from PySide6.QtCore import QPoint
+
+        w = self.w
+        path = self.folder / "square.png"
+        Image.new("RGB", (80, 80), "red").save(path)
+        w.insert([str(path)])
+        w.layers.write([[str(path), [0, .18, x, 0, 0, 0, 0], None]
+                        for x in (-165, 0, 165)], -1)
+        wait(300)
+        view = w.view
+        first, second, third = [p.boundingRect() for p in view.polygons]
+        a = first.topLeft().toPoint() - QPoint(8, 8)
+        b = QPoint(round(second.center().x()), round(second.bottom()) + 8)
+        with patch.object(w, "clip_menu") as menu:
+            for button, expected in [(Qt.LeftButton, {0}), (Qt.RightButton, {0, 1})]:
+                QTest.mousePress(view, button, pos=a)
+                QTest.mouseMove(view, b)
+                self.assertTrue(view.band.isVisible())
+                QTest.mouseRelease(view, button, pos=b)
+                self.assertFalse(view.band.isVisible())
+                self.assertEqual(w.layers.multiple or {w.layers.index}, expected)
+            menu.assert_not_called()
+            QTest.mouseClick(view, Qt.RightButton, pos=b)
+            menu.assert_called_once()
+            end = third.bottomRight().toPoint() + QPoint(8, 8)
+            QTest.mousePress(view, Qt.LeftButton, pos=end)
+            QTest.mouseMove(view, a)
+            QTest.mouseRelease(view, Qt.LeftButton, pos=a)
+            self.assertTrue(view.whole)
+
+    def test_selected_play(self):
+        from packages import write_package
+        import studio
+        w = self.w
+        files = []
+        for color in ("red", "green", "blue", "white"):
+            file = self.folder / (color + ".png")
+            Image.new("RGB", (40, 40), color).save(file)
+            files.append(str(file))
+        w.show_timing = [.65, 0, 0, .15]
+        w.insert([files[0], files[3]])
+        path = self.folder / "Pair.spinshow"
+        write_package(path, dict(name="Pair", fit=0, padding="clear",
+                      items=[[p, [.65, 0, 0, .15], None] for p in files[1:3]]), w.library)
+        w.drop_show(1, [str(path)])
+        wait(300)
+        tree = w.tree
+        for node, lo, hi in [(tree.leaves[1], 1, 2), (tree.groups[1], 1, 3),
+                             (tree.groups[0], 0, 4)]:
+            tree.setCurrentItem(node)
+            wait(120)
+            with patch("studio.build", wraps=studio.build) as build:
+                w.primary.click()
+                self.assertEqual(len(build.call_args.args[0]), hi - lo)
+                self.assertAlmostEqual(build.call_args.kwargs["preview_start"], 0)
+                self.assertAlmostEqual(w.strip.position, w.strip.items[lo][1])
+                if hi == 3:
+                    wait(450)
+                    w.primary.click()
+                    self.assertTrue(w.paused)
+                    pos = w.strip.position
+                    w.primary.click()
+                    self.assertAlmostEqual(w.strip.position, pos)
+                for _ in range(100):
+                    if not w.stream:
+                        break
+                    wait(50)
+                self.assertEqual(w.status.text(), "Preview finished")
+                self.assertAlmostEqual(w.strip.position, sum(w.strip.items[hi-1][1:3]))
+                w.stop()
+                self.assertAlmostEqual(w.strip.position, w.strip.items[lo][1])
+
+    def test_layer_selection_on_canvas_and_tree(self):
+        from layers import rows
+
+        w = self.w
+        stack = []
+        for i, color in enumerate(("red", "blue", "green", "yellow")):
+            path = self.folder / (color + ".png")
+            Image.new("RGBA", (90, 90), color).save(path)
+            stack.append([str(path), [0, 0.22, i * 130 - 195, 0, 0, 0, 0], None])
+        w.insert([stack[0][0]])
+        w.layers.write(stack, 0)
+        wait(350)
+        tree = w.tree
+        leaf = tree.leaves[0]
+
+        def click_layer(i, mod=Qt.NoModifier):
+            point = tree.visualItemRect(leaf.child(3 - i)).center()
+            QTest.mouseClick(tree.viewport(), Qt.LeftButton, mod, point)
+
+        click_layer(0)
+        click_layer(2, Qt.ControlModifier)
+        self.assertEqual(w.layers.multiple, {0, 2})
+        self.assertEqual({n.layer for n in tree.selectedItems()}, {0, 2})
+        click_layer(3, Qt.ShiftModifier)
+        self.assertEqual(w.layers.multiple, {2, 3})
+        QTest.keyClick(tree, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(w.layers.multiple, {0, 1, 2, 3})
+        self.assertFalse(w.layers.minus.isEnabled())
+        self.assertTrue(w.view.whole)
+        self.assertEqual(len(w.view.controls), 11)
+
+        def canvas(i, mod=Qt.NoModifier):
+            p = w.view.polygons[i].boundingRect().center().toPoint()
+            QTest.mouseClick(w.view, Qt.LeftButton, mod, p)
+
+        canvas(0)
+        self.assertEqual(w.layers.index, 0)
+        canvas(1, Qt.ControlModifier)
+        self.assertEqual(w.layers.multiple, {0, 1})
+        canvas(3, Qt.ShiftModifier)
+        self.assertEqual(w.layers.multiple, {1, 2, 3})
+        self.assertEqual({n.layer for n in tree.selectedItems()}, {1, 2, 3})
+        QTest.keyClick(w.view, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(w.layers.multiple, {0, 1, 2, 3})
+        self.assertTrue(w.view.whole)
+        self.assertEqual(len(w.view.controls), 11)
+        canvas(3, Qt.ControlModifier)
+        self.assertFalse(w.view.whole)
+        self.assertEqual(w.layers.multiple, {0, 1, 2})
+        w.layers.up.click()
+        wait(180)
+        self.assertEqual(w.layers.multiple, {1, 2, 3})
+        self.assertEqual(rows(w.items.currentItem()), [stack[3], *stack[:3]])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            w.layers.minus.click()
+        wait()
+        self.assertEqual(rows(w.items.currentItem()), [stack[3]])
+        w.keys.history(False)
+        wait()
+        self.assertEqual(len(rows(w.items.currentItem())), 4)
+        w.layers.select_all_button.click()
+        self.assertEqual(len(tree.selectedItems()), 4)
+        w.title.setText("Keep typing")
+        w.title.setFocus()
+        QTest.keyClick(w.title, Qt.Key_A, Qt.ControlModifier)
+        self.assertEqual(w.title.selectedText(), "Keep typing")
+
+    def test_settings_alignment(self):
+        w = self.w
+        for width in (1050, 1450):
+            w.resize(width, 860)
+            for visible in (True, False):
+                w.update_notice.setText("Update v0.1.2 available")
+                w.update_notice.setVisible(visible)
+                wait()
+                for tool in (w.edit_button, w.swatches.eye, w.swatches, w.settings_button):
+                    self.assertEqual(w.top_settings.geometry().center().x(), tool.geometry().center().x())
+
+    def test_display_rename(self):
+        from library import read_json
+
+        w = self.w
+        lib = w.library
+        lib.capture([("Title", b"12345678", 3)], w.display_name())
+        with patch("preferences.QInputDialog.getText", return_value=("  Café  ", True)):
+            w.selector.actions()[-1].trigger()
+        self.assertIs(w.library, lib)
+        self.assertEqual(w.selector.currentText(), "Café")
+        self.assertIn("Café", w.live_title.text())
+        self.assertIn("Café", w.fan_header.text())
+        self.assertEqual(read_json(lib.current)["display_name"], "Café")
+        self.assertEqual(selected(settings(w.config_path)), dict(ORIGINAL, name="Café"))
+        dlg = Preferences(w, dict(w.config, displays=[w.profile, OTHER]), True)
+        with patch("preferences.QInputDialog.getText", return_value=("lobby", True)), patch.object(QMessageBox, "warning") as warn:
+            dlg.rename()
+            warn.assert_called_once()
+        self.assertEqual(dlg.default.currentText(), "Café")
+        with patch("preferences.QInputDialog.getText", return_value=("Studio", True)):
+            dlg.rename()
+        self.assertEqual(dlg.default.currentText(), "Studio")
+        self.assertEqual(dlg.default.currentData(), ORIGINAL["wifi"])
+        self.assertEqual(w.display_name(), "Café")
+        dlg.deleteLater()
+
+    def test_saved_clips_and_title_cards(self):
+        from packages import load_saved, metadata
+        from libraries import save_clip
+        from PySide6.QtWidgets import QMenu
+        from motion import defaults, ROTATE
+        from clip_transform import DEFAULT
+
+        w = self.w
+        tree = w.tree
+        saved = tree.saved
+        files = []
+        for color in ("red","blue"):
+            path = self.folder / (color+".png")
+            Image.new("RGB",(80,80),color).save(path)
+            files.append(str(path))
+        w.title.setText("Opening")
+        w.insert([files[0]])
+        wait(180)
+        standalone = save_clip(w.library, w.project_data(),0,"Red")
+        original = standalone.read_bytes()
+        w.defaults()
+        w.title.setText("Opening")
+        w.insert([str(standalone),files[1]])
+        wait(200)
+        w.items.item(0).setData(Qt.UserRole+1,[7,0,0,0])
+        w.items.setCurrentRow(1)
+        w.layers.write([[files[1],[0,*DEFAULT,*defaults(ROTATE)],None]],0)
+        wait(180)
+        root = tree.groups[0]
+        tree.setCurrentItem(root)
+        wait(350)
+        self.assertIsNotNone(w.last)
+        self.assertGreater(w.last.pixelColor(336,336).red(),220)
+        saved.set_card(root, 1)
+        wait(460)
+        self.assertIsNotNone(w.last)
+        self.assertGreater(w.last.pixelColor(336,336).blue(),220)
+        self.assertEqual(len(w.sequence()),2)
+        menu = QMenu(tree)
+        saved.menu(menu, tree.leaves[0])
+        self.assertEqual([a.text() for a in menu.actions()[:2]], ["Save","Reload"])
+        package = self.folder / "Opening.spinshow"
+        w.save_project(package)
+        versions = metadata(package)["clip_versions"]
+        saved.save(root)
+        self.assertNotEqual(versions,metadata(package)["clip_versions"])
+        self.assertEqual(standalone.read_bytes(),original)
+        tree.setCurrentItem(tree.leaves[0])
+        wait(180)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            saved.reload(tree.leaves[0])
+            self.assertEqual(w.sequence()[0][1],15)
+            saved.reload(tree.leaves[0],True)
+            self.assertEqual(w.sequence()[0][1],7)
+            wait(300)
+            saved.save(tree.leaves[0])
+            for _ in range(30):
+                wait(60)
+                if not w.busy:
+                    break
+            self.assertEqual(metadata(standalone)["items"][0][1][0],7)
+            w.items.item(0).setData(Qt.UserRole+1,[9,0,0,0])
+            saved.reload(tree.groups[0])
+            self.assertEqual(w.sequence()[0][1],7)
+        self.assertEqual(w.sequence()[1][1],15)
+        Path(files[1]).unlink()
+        reopened = load_saved(package, w.library)
+        self.assertTrue(Path(reopened["cards"][""]["items"][0][0]).exists())
+        self.assertEqual(reopened["cards"][""]["items"][0][1][-5],ROTATE)
+        w.tree.chain_show(package)
+        nested = tree.groups[1]
+        self.assertIn(tree.group_key(nested), saved.cards)
+        tree.setCurrentItem(nested)
+        wait(300)
+        self.assertGreater(w.last.pixelColor(336,336).blue(),220)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            w.items.item(2).setData(Qt.UserRole+1,[10,0,0,0])
+            saved.reload(nested)
+            self.assertEqual(w.sequence()[2][1],7)
+        self.assertEqual(len(w.sequence()),4)
+
+    def test_clip_effects(self):
+        from effect_tree import stack, entries_for
+        from motion import defaults, ROTATE
+        from layer_filters import INVERT, BLUR
+        from preview_tree import CHAIN
+        from packages import validate, write_package, load_saved
+        from timeline import build, plan
+        from scrub import render_frame
+        from motion_dialog import MotionDialog
+        from PySide6.QtWidgets import QMenu
+
+        w = self.w
+        tree = w.tree
+        files = []
+        for color in ("red", "blue", "green"):
+            path = self.folder / (color + ".png")
+            Image.new("RGB", (60, 60), color).save(path)
+            files.append(str(path))
+        w.show_timing = [0.6, 0, 0, 0]
+        w.insert(files)
+        for i in (0, 1):
+            w.items.item(i).setData(CHAIN, [["x", "Segment"]])
+        w.layers.write([[files[0], [], None], [files[1], [0, 0.4], None]], 0)
+        wait(140)
+        menu = QMenu(tree)
+        tree.fx.clip_menu(menu, 0)
+        self.assertEqual([a.text() for a in menu.actions()[:2]], ["Add effect","Add animation"])
+        with patch.object(MotionDialog, "exec", return_value=1):
+            next(a for a in menu.actions()[0].menu().actions() if a.text() == "Invert").trigger()
+        wait()
+        self.assertEqual(stack(w.items.item(0)), [["", list(defaults(INVERT))]])
+        self.assertEqual(tree.currentItem().text(0), "Invert")
+        seq = w.sequence()
+        image = render_frame(seq, plan(seq)[0], 0.1, False, "black")
+        self.assertGreater(image.pixelColor(336, 336).red(), 220)
+        self.assertGreater(image.pixelColor(336, 336).green(), 220)
+        self.assertGreater(image.pixelColor(120, 336).blue(), 220)
+        tree.setFocus()
+        def key(k, mod=Qt.ControlModifier):
+            QTest.keyClick(tree, k, mod)
+            wait()
+        key(Qt.Key_C)
+        tree.setCurrentItem(tree.groups[1])
+        key(Qt.Key_V)
+        self.assertEqual([len(stack(w.items.item(i))) for i in range(3)], [2,1,0])
+        key(Qt.Key_Z)
+        self.assertEqual([len(stack(w.items.item(i))) for i in range(3)], [1,0,0])
+        tree.setCurrentItem(tree.groups[0])
+        key(Qt.Key_V)
+        self.assertEqual([len(stack(w.items.item(i))) for i in range(3)], [2,1,1])
+        tree.setCurrentItem(tree.leaves[1])
+        with patch.object(MotionDialog, "exec", return_value=1):
+            tree.fx.edit(1, add=ROTATE)
+            tree.fx.edit(1, add=BLUR)
+        def order():
+            return [v[0] for _, v in stack(w.items.item(1))]
+        self.assertEqual(order(), [INVERT, ROTATE, BLUR])
+        key(Qt.Key_Up)
+        self.assertEqual(order(), [INVERT, BLUR, ROTATE])
+        leaf = tree.leaves[1]
+        self.assertTrue(tree.fx.drop(leaf.child(3), leaf.child(1), False))
+        self.assertEqual(order(), [ROTATE, INVERT, BLUR])
+        key(Qt.Key_X)
+        self.assertEqual(order(), [INVERT, BLUR])
+        tree.setCurrentItem(tree.leaves[1].child(0))
+        key(Qt.Key_V)
+        self.assertEqual(entries_for(w.items.item(1), 0)[0][1][0], ROTATE)
+        key(Qt.Key_D)
+        self.assertEqual(len(entries_for(w.items.item(1), 0)), 2)
+        key(Qt.Key_Delete, Qt.NoModifier)
+        self.assertEqual(len(entries_for(w.items.item(1), 0)), 1)
+        key(Qt.Key_C)
+        tree.setCurrentItem(tree.leaves[2])
+        key(Qt.Key_V)
+        self.assertEqual(stack(w.items.item(2))[-1][1][0], ROTATE)
+        data = w.project_data()
+        validate(data)
+        archive = self.folder / "FX.spinshow"
+        write_package(archive, data, w.library)
+        self.assertEqual(load_saved(archive, w.library)["clip_data"],data["clip_data"])
+        video = build(w.sequence(), False, self.folder / "test.mp4")
+        self.assertTrue(Path(video).is_file())
+        QApplication.clipboard().clear()
+
+    def test_inline_names(self):
+        from motion import defaults, ROTATE
+        from layer_filters import BLUR
+        from preview_tree import CHAIN
+        from layers import effect_names
+        from packages import load_saved, write_package, validate
+        from PySide6.QtWidgets import QLineEdit
+
+        w = self.w
+        tree = w.tree
+        file = self.folder / "image.png"
+        Image.new("RGB", (80, 80), "blue").save(file)
+        w.insert([str(file), str(file)])
+        for i in range(2):
+            w.items.item(i).setData(CHAIN, [["a", "Part"], ["b", "Child"]])
+        w.items.setCurrentRow(0)
+        tail = [0, 1, 0, 0, 0, 0, 0, *defaults(BLUR), *defaults(ROTATE)]
+        w.layers.write([[str(file), tail, None]], 0)
+        wait(180)
+
+        def rename(node, name, menu=False):
+            tree.scrollToItem(node)
+            wait()
+            pos = tree.visualItemRect(node).topLeft() + QPointF(30, 8).toPoint()
+            if menu:
+                def run():
+                    m = QApplication.activePopupWidget()
+                    actions = {a.text(): a for a in m.actions()}
+                    m.close()
+                    if "Rename" in actions:
+                        actions["Rename"].trigger()
+
+                QTimer.singleShot(10, run)
+                tree.menu(pos)
+            else:
+                QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
+                self.assertNotEqual(tree.state(), tree.State.EditingState)
+                QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
+            wait()
+            field = next((f for f in tree.findChildren(QLineEdit) if f.isVisible()), None)
+            self.assertIsNotNone(field, name)
+            field.setText(name)
+            QTest.keyClick(field, Qt.Key_Return)
+            wait()
+
+        rename(tree.groups[0], "Main show")
+        rename(tree.groups[1], "Part two", True)
+        rename(tree.groups[2], "Segment")
+        rename(tree.leaves[0], "Opening")
+        rename(tree.leaves[1], "Ending", True)
+        rename(tree.leaves[0].child(0).child(0), "Soft edges", True)
+        rename(tree.leaves[0].child(0).child(1), "Turn")
+        w.layers.change_animation(-1)
+        data = w.project_data()
+        self.assertEqual(data["name"], "Main show")
+        self.assertEqual(data["chains"], [[["a", "Part two"], ["b", "Segment"]]] * 2)
+        self.assertEqual(data["clip_data"], [{"clip":"Opening", "effects":[["Turn","Soft edges"]]}, {"clip":"Ending"}])
+        validate(data)
+        archive = self.folder / "Main.spinshow"
+        write_package(archive, data, w.library)
+        w.restore_timeline(load_saved(archive, w.library), 0)
+        self.assertEqual(effect_names(w.items.item(0)), [["Turn", "Soft edges"]])
+        self.assertEqual(tree.leaves[0].text(0), "1  Opening")
+        self.assertEqual(tree.leaves[0].child(0).child(1).text(0), "Soft edges")
+
+    def test_layer_stacking_menu(self):
+        from layers import layer_names, set_names, rows
+
+        w = self.w
+        stack = []
+        for i, color in enumerate(("red", "blue", "green", "yellow")):
+            path = self.folder / (color + ".png")
+            Image.new("RGB", (60, 60), color).save(path)
+            stack.append([str(path), [0, 0.2 + i / 10], None])
+        w.insert([stack[0][0]])
+        w.layers.write(stack, 2)
+        item = w.items.currentItem()
+        set_names(item, list("ABCD"))
+        wait(180)
+
+        def choose(label, expected, canvas=False):
+            actions = {}
+
+            def run():
+                menu = QApplication.activePopupWidget()
+                actions.update({a.text(): a for a in menu.actions()})
+                menu.close()
+                if label in actions:
+                    actions[label].trigger()
+
+            QTimer.singleShot(10, run)
+            if canvas:
+                w.clip_menu(w.view, w.view.rect().center())
+            else:
+                tree = w.tree
+                tree.menu(tree.visualItemRect(tree.currentItem()).center())
+            self.assertIn(label, actions)
+            self.assertTrue(actions[label].isEnabled())
+            wait(100)
+            self.assertEqual(layer_names(item), list(expected))
+            self.assertEqual(rows(item), [stack["ABCD".index(c)] for c in expected])
+
+        choose("Move back", "ACBD")
+        choose("Move forward", "ABCD", True)
+        choose("Move to back", "CABD")
+        self.assertFalse(w.layers.stack_order(-1, False))
+        choose("Move to front", "ABDC")
+        self.assertFalse(w.layers.stack_order(1, True))
+        w.layers.select_many({0, 2}, 2)
+        choose("Move to back", "ADBC")
+        self.assertEqual(w.layers.multiple, {0, 1})
+        choose("Move to front", "BCAD", True)
+        self.assertEqual(w.layers.multiple, {2, 3})
+        w.keys.history(False)
+        wait()
+        self.assertEqual(layer_names(w.items.currentItem()), list("ADBC"))
 
     def test_layers_background_history(self):
         from layers import rows
@@ -383,10 +1163,167 @@ class Controls(unittest.TestCase):
         self.assertEqual(w.sequence()[0][0], str(path))
         self.assertTrue(path.is_file())
 
+    def test_live_timeline_tab(self):
+        w = self.w
+        self.assertFalse(w.live_timeline.isVisible())
+        self.assertTrue(w.strip.isVisible())
+        live = w.docks.pages["Live"]
+        w.tabs.setCurrentWidget(live)
+        self.assertTrue(w.live_timeline.isVisible())
+        w.tabs.setCurrentWidget(w.layers.page)
+        self.assertFalse(w.live_timeline.isVisible())
+        w.docks.dock("Live", 1)
+        self.assertTrue(w.live_timeline.isVisible())
+        w.docks.dock("History", 1)
+        self.assertFalse(w.live_timeline.isVisible())
+        w.docks.groups[1].setCurrentWidget(live)
+        self.assertTrue(w.live_timeline.isVisible())
+
+    def test_multiclip_merge(self):
+        from layers import rows
+        from merge_clips import MergeDialog
+        from PySide6.QtCore import QPoint
+
+        w = self.w
+        files = []
+        for c in ("red", "green", "blue", "black"):
+            path = self.folder / (c + ".png")
+            Image.new("RGB", (64, 64), c).save(path)
+            files.append(str(path))
+        w.insert(files)
+        wait(200)
+        before = w.project_data()
+
+        def click(i, mod):
+            b = w.strip.bounds()
+            QTest.mouseClick(
+                w.strip, Qt.LeftButton, mod, QPoint(int((b[i] + b[i + 1]) / 2), 34)
+            )
+
+        click(2, Qt.ControlModifier)
+        self.assertEqual(w.strip.numbers, {0: 1, 2: 2})
+        click(1, Qt.ControlModifier)
+        self.assertEqual(w.strip.numbers, {0: 1, 1: 2, 2: 3})
+        self.assertTrue(w.merge_button.isEnabled())
+        with patch.object(MergeDialog, "exec", return_value=0):
+            w.merge_button.click()
+        self.assertEqual(w.project_data(), before)
+
+        def reorder_and_accept(dialog):
+            self.assertEqual(dialog.front_to_back(), [0, 1, 2])
+            self.assertTrue(
+                dialog.order.model().moveRow(
+                    dialog.order.rootIndex(), 0, dialog.order.rootIndex(), 3
+                )
+            )
+            self.assertTrue(dialog.order.item(2).text().startswith("1 "))
+            self.assertEqual(dialog.front_to_back(), [1, 2, 0])
+            return 1
+
+        with patch.object(MergeDialog, "exec", reorder_and_accept):
+            w.merge_button.click()
+        wait()
+        self.assertEqual(w.items.count(), 2)
+        self.assertEqual(
+            [r[0] for r in rows(w.items.currentItem())], [files[0], files[2], files[1]]
+        )
+        self.assertFalse(w.strip.numbers)
+        self.assertEqual(w.keys.current.label, "Merge clips")
+        w.keys.history(False)
+        wait()
+        self.assertEqual(w.project_data(), before)
+        w.tree.setCurrentItem(w.tree.leaves[0])
+        for i, mod in ((0, Qt.NoModifier), (3, Qt.ShiftModifier)):
+            pos = w.tree.visualItemRect(w.tree.leaves[i]).center()
+            QTest.mouseClick(w.tree.viewport(), Qt.LeftButton, mod, pos)
+        self.assertEqual(w.strip.numbers, {0: 1, 1: 2, 2: 3, 3: 4})
+
+    def test_merge_gesture(self):
+        from PySide6.QtCore import QPoint
+        from layers import rows, layer_names
+
+        w = self.w
+        files = []
+        for c in ("red", "green", "blue"):
+            path = self.folder / (c + ".png")
+            Image.new("RGB", (64, 64), c).save(path)
+            files.append(str(path))
+        w.insert(files[:2])
+        w.layers.append(files[2:])
+        w.layers.rename(1, "Top")
+        w.items.item(1).setData(Qt.UserRole + 1, [9, 1, 2, 0])
+        w.sync()
+        wait(200)
+        original = w.project_data()
+        s = w.strip
+
+        def point(i):
+            b = s.bounds()
+            return QPoint(int((b[i] + b[i + 1]) / 2), 35)
+
+        def lift():
+            QTest.mousePress(s, Qt.LeftButton, pos=point(0))
+            QTest.mouseMove(s, QPoint(point(0).x(), -12))
+            self.assertEqual(s.action, "merge")
+
+        lift()
+        QTest.mouseRelease(s, Qt.LeftButton, pos=QPoint(10, -40))
+        self.assertEqual(w.project_data(), original)
+        lift()
+        QTest.mouseMove(s, point(1))
+        self.assertEqual(s.merge_target, 1)
+        QTest.mouseRelease(s, Qt.LeftButton, pos=point(1))
+        wait(180)
+        self.assertEqual(w.items.count(), 1)
+        base = w.items.currentItem()
+        self.assertEqual([r[0] for r in rows(base)], [files[1], files[0], files[2]])
+        self.assertEqual(layer_names(base), ["", "", "Top"])
+        self.assertEqual(w.layers.index, 2)
+        self.assertEqual(w.tree.currentItem().text(0), "Top")
+        self.assertEqual(s.total, 9)
+        self.assertEqual(w.timing[0].value(), 9)
+        self.assertEqual(base.data(Qt.UserRole + 1), [9, 1, 2, 0])
+        w.keys.history(False)
+        wait()
+        self.assertEqual(w.project_data(), original)
+        self.assertTrue(w.tree.merge(1, 0))
+        self.assertEqual([r[0] for r in rows(w.items.currentItem())],[files[0],files[2],files[1]])
+
+    def test_show_header_and_counts(self):
+        from motion import defaults, ROTATE
+        from layer_filters import BLUR
+
+        w = self.w
+        self.assertEqual(w.tabs.tabText(0), "Show")
+        self.assertEqual(w.tree.topLevelItemCount(), 1)
+        self.assertEqual(w.show_heading.text(), "Untitled show")
+        self.assertEqual(w.tree.topLevelItem(0).text(2), "0 clips")
+        w.title.setText("Main")
+        self.assertEqual(w.show_heading.text(), "Main")
+        self.assertEqual(w.tree.topLevelItem(0).text(0), "Main")
+        file = self.folder / "example.png"
+        Image.new("RGB", (64, 64), "red").save(file)
+        w.insert([str(file)])
+        self.assertEqual(w.tree.groups[0].text(2), "1 clip")
+        tail = [0, 1, 0, 0, 0, 0, 0, *defaults(BLUR), *defaults(ROTATE)]
+        w.layers.write([[str(file), tail, None], [str(file), [], None]], 0)
+        leaf = w.tree.leaves[0]
+        self.assertEqual(leaf.text(2), "2 layers · 2 FX")
+        self.assertEqual(leaf.child(1).text(2), "2 FX")
+        self.assertEqual(leaf.child(1).toolTip(2), "1 effect • 1 animation")
+        self.assertEqual(leaf.child(0).text(2), "0 FX")
+        w.layers.select(0, 1)
+        w.layers.minus.click()
+        self.assertEqual(w.tree.leaves[0].text(2), "2 layers · 1 FX")
+        self.assertEqual(w.show_heading.text(), "Main")
+        old = [[name for name in w.docks.pages if name != "Show"], ["Preview", "Layers"]]
+        w.docks.restore({"sides": old})
+        self.assertIs(w.docks.groups[1].currentWidget(), w.layers.page)
+
     def test_tabs(self):
         w = self.w
         tabs, other = w.docks.groups
-        self.assertEqual(tabs.count(), 6)
+        self.assertEqual(tabs.count(), 5)
 
         def drag(group, name, target):
             bar = group.tabBar()
@@ -398,20 +1335,23 @@ class Controls(unittest.TestCase):
             QTest.mouseRelease(bar, Qt.LeftButton, pos=end)
             wait()
 
-        drag(tabs, "Layers", 1)
-        self.assertIs(other.currentWidget(), w.layers)
+        drag(tabs, "Show", 1)
+        self.assertIs(other.currentWidget(), w.layers.page)
         saved = json.loads(w.docks.path.read_text())
-        drag(other, "Layers", 0)
+        drag(other, "Show", 0)
         self.assertFalse(w.docks.panels[1].isVisible())
         w.docks.restore(saved)
-        self.assertIs(other.currentWidget(), w.layers)
+        self.assertIs(other.currentWidget(), w.layers.page)
         w.docks.dock("Live", 1)
-        self.assertIs(w.docks.actions.parent(), w.docks.panels[0])
-        self.assertIs(w.copy_up.parent(), w.load_playlist.parent())
-        self.assertEqual(w.docks.actions.layout().count(), 7)
+        self.assertTrue(w.docks.pages["Live"].isAncestorOf(w.load_playlist))
+        self.assertTrue(w.layers.page.isAncestorOf(w.copy_up))
+        self.assertTrue(w.load_playlist.isVisible())
+        self.assertFalse(w.copy_up.isVisible())
         while tabs.count():
             w.docks.dock(tabs.tabText(0), 1)
-        self.assertIs(w.docks.actions.parent(), w.docks.panels[1])
+        other.setCurrentWidget(w.layers.page)
+        self.assertTrue(w.copy_up.isVisible())
+        self.assertFalse(w.load_playlist.isVisible())
 
     def test_portable_clip_and_show(self):
         from libraries import save_clip
@@ -488,6 +1428,141 @@ class Controls(unittest.TestCase):
         w.show_library.refresh()
         self.assertGreater(w.show_library.list.count(), 0)
 
+    def test_preview_tree_chains(self):
+        from packages import write_package, load_saved
+        from PySide6.QtCore import QPoint
+        from preview_tree import branch
+
+        w = self.w
+        files = []
+        for color in ("red", "green", "blue"):
+            file = self.folder / (color + ".png")
+            Image.new("RGB", (40, 40), color).save(file)
+            files.append(str(file))
+        doc = dict(
+            name="Intro",
+            fit=0,
+            padding="#ff5500",
+            items=[[files[1], [4, 0, 0, 1], None], [files[2], [7, 1, 0, 0], None]],
+        )
+        path = self.folder / "Intro.spinshow"
+        write_package(path, doc, w.library)
+        w.title.setText("Evening")
+        w.insert(files[:1])
+        w.drop_show(1, [str(path)])
+        wait(250)
+        t, s = w.tree, w.strip
+        self.assertEqual(len(s.items), 3)
+        self.assertEqual(s.total, 25)
+        self.assertEqual(t.groups[1].text(1), "10 s")
+        self.assertEqual(t.groups[1].text(2), "2 clips")
+        self.assertEqual(t.groups[0].text(2), "3 clips")
+        self.assertEqual(t.leaves[1].parent().text(0), "Intro")
+        self.assertNotEqual(s.bands[0].tint, s.bands[1].tint)
+        self.assertEqual(w.color(), "#ff5500")
+        before = w.project_data()
+        at = QPoint(int(s.bounds()[1]) + 14, 6)
+        QTest.mouseClick(s, Qt.LeftButton, pos=at)
+        wait()
+        self.assertFalse(t.groups[1].isExpanded())
+        self.assertEqual(s.visible_slots, [0, 1])
+        self.assertEqual(w.project_data(), before)
+        self.assertEqual(s.total, 25)
+        w.items.setCurrentRow(2)
+        wait()
+        self.assertEqual(s.visible_slots, [0, 1])
+        s.track(20, False)
+        self.assertAlmostEqual(
+            s.playhead_x(), (s.bounds()[1] + s.bounds()[3]) / 2, delta=1
+        )
+        at = QPoint(int(s.bounds()[1]) + 14, 6)
+        QTest.mouseClick(s, Qt.LeftButton, pos=at)
+        self.assertEqual(s.visible_slots, [0, 1, 2])
+        t.move_branch(t.groups[1], 0, [])
+        wait()
+        self.assertEqual(
+            [Path(row[0]).name for row in w.sequence()],
+            ["green.png", "blue.png", "red.png"],
+        )
+        self.assertEqual(t.groups[1].start, 0)
+        t.setCurrentItem(t.groups[1])
+        with patch.object(
+            QFileDialog, "getOpenFileNames", return_value=(files[:1], "")
+        ):
+            t.add_clip()
+        self.assertEqual(t.groups[1].end, 3)
+        self.assertTrue(branch(w.items.item(2)))
+        t.chain_show(str(path))
+        wait()
+        self.assertNotEqual(t.groups[1].path, t.groups[2].path)
+        combined = self.folder / "Evening.spinshow"
+        write_package(combined, w.project_data(), w.library)
+        loaded = load_saved(combined, w.library)
+        w.restore_timeline(loaded, 1)
+        self.assertEqual(len(t.groups), 3)
+        self.assertEqual(w.project_data()["chains"], loaded["chains"])
+        wait()
+        t.setCurrentItem(t.groups[1])
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            t.remove_selected()
+        self.assertEqual(w.items.count(), 6)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            t.remove_selected()
+        wait()
+        self.assertEqual(w.items.count(), 3)
+        w.keys.history(False)
+        wait()
+        self.assertEqual(w.items.count(), 6)
+        self.assertEqual(len(t.groups), 3)
+        t.chain_show(str(combined))
+        self.assertEqual(len(t.groups), 6)
+        self.assertEqual(len(t.groups[-1].path), 2)
+        self.assertEqual(t.topLevelItemCount(), 1)
+        self.assertEqual(t.groups[0].text(2), "12 clips")
+        self.assertEqual(t.groups[3].text(2), "6 clips")
+        self.assertEqual(len(load_saved(path, w.library)["items"]), 2)
+
+    def test_drag_image_body(self):
+        from layers import rows
+        from PySide6.QtCore import QPoint
+        w = self.w
+        files = []
+        for color in ("red","green","blue"):
+            path = self.folder / (color+".png")
+            Image.new("RGB",(100,100),color).save(path)
+            files.append(str(path))
+        w.insert(files[:2])
+        w.layers.write([[files[0],[],None],[files[2],[0,0.5],None]],-1)
+        w.items.setCurrentRow(1)
+        wait(250)
+        view = w.view
+        def drag(start, delta):
+            QTest.mousePress(view, Qt.LeftButton, pos=start)
+            self.assertIsNotNone(view.drag)
+            QTest.mouseMove(view, start+delta)
+            QTest.mouseRelease(view, Qt.LeftButton, pos=start+delta)
+            wait(100)
+        drag(view.rect().center()+QPoint(30,30), QPoint(83,82))
+        self.assertGreater(rows(w.items.currentItem())[0][1][2], 50)
+        w.items.setCurrentRow(0)
+        wait(250)
+        drag(view.rect().center()+QPoint(27,24), QPoint(-92,55))
+        stack = rows(w.items.currentItem())
+        self.assertEqual(stack[0][1],[])
+        self.assertLess(stack[1][1][2],-50)
+        center = next(pt for pt,kind in view.controls if kind=="Move").toPoint()
+        drag(center, QPoint(65,45))
+        self.assertGreater(rows(w.items.currentItem())[1][1][2],stack[1][1][2])
+        w.layers.select_all()
+        from layers import CLIP_DATA
+        before = rows(w.items.currentItem())
+        drag(view.rect().center(),QPoint(65,50))
+        self.assertEqual(w.layers.multiple,{0,1})
+        self.assertGreater(w.items.currentItem().data(CLIP_DATA)["pose"][1], 25)
+        self.assertEqual(rows(w.items.currentItem()), before)
+        w.keys.history(False)
+        self.assertEqual(rows(w.items.currentItem())[0][1],[])
+
     def test_move_guides(self):
         w = self.w
         files = []
@@ -545,6 +1620,179 @@ class Controls(unittest.TestCase):
             if previews.frames:
                 break
         self.assertEqual(previews.source_size(previews.keys[0]), (80, 40))
+
+    def test_subset_handles(self):
+        from layers import rows
+        from motion import defaults, ROTATE
+        from packages import validate
+        from PySide6.QtCore import QPoint
+        w = self.w
+        path = self.folder / "tile.png"
+        Image.new("RGB", (64,64), "red").save(path)
+        w.insert([str(path)])
+        stack = [[str(path),[0,.24,x,0,0,0,0,*defaults(ROTATE)],None] for x in (-100,100,240)]
+        w.layers.write(stack,0)
+        wait(250)
+        v = w.view
+        w.tree.setCurrentItem(w.tree.leaves[0])
+        self.assertTrue(v.whole)
+        self.assertEqual(len(v.controls),11)
+        w.layers.select_many({0,1},1)
+        self.assertFalse(v.whole)
+        self.assertEqual(len(v.controls),11)
+        self.assertEqual(v.box.width(),308)
+        self.assertEqual(v.box.height(),108)
+        def drag(kind, delta):
+            start = next(pt.toPoint() for pt, label in v.controls if label == kind)
+            QTest.mousePress(v, Qt.LeftButton, pos=start)
+            self.assertEqual(v.drag[0], kind)
+            QTest.mouseMove(v, start+delta)
+            QTest.mouseRelease(v, Qt.LeftButton, pos=start+delta)
+            wait(75)
+            self.assertEqual(w.layers.multiple,{0,1})
+            self.assertEqual(len(v.controls), 11)
+            changed = rows(w.items.currentItem())
+            self.assertEqual(changed[2],stack[2])
+            for i in (0,1):
+                self.assertEqual(changed[i][1][7:], stack[i][1][7:])
+            return [row[1] for row in changed]
+        moved = drag("Move",QPoint(0,65))
+        self.assertGreater(moved[0][3],50)
+        self.assertEqual(moved[0][3],moved[1][3])
+        scaled = drag("Scale",QPoint(-32,-18))
+        self.assertGreater(scaled[0][1],.24)
+        self.assertEqual(scaled[0][1], scaled[1][1])
+        self.assertGreater(scaled[1][2]-scaled[0][2],200)
+        v.apply_angle(90)
+        rotated = rows(w.items.currentItem())
+        self.assertAlmostEqual(rotated[0][1][2],rotated[1][1][2])
+        self.assertAlmostEqual(rotated[0][1][6],90)
+        self.assertEqual(rotated[2],stack[2])
+        skewed = drag("Horizontal skew",QPoint(0,15))
+        self.assertNotEqual(skewed[1][4],0)
+        self.assertEqual(skewed[0][4], skewed[1][4])
+        validate(w.project_data())
+        w.keys.history(False)
+        wait(210)
+        self.assertEqual(rows(w.items.currentItem()),rotated)
+
+    def test_group_and_flatten(self):
+        from motion import defaults, ROTATE
+        from layer_filters import BLUR
+        from layers import rows, CLIP_DATA
+        from PySide6.QtCore import QPoint
+        from packages import validate, load_saved
+        from scrub import render_frame
+        from timeline import plan
+
+        w = self.w
+        paths = []
+        for color in ("red", "blue"):
+            f = self.folder / (color+".png")
+            Image.new("RGB",(66,66),color).save(f)
+            paths.append(str(f))
+        w.show_timing = [1.1,0.1,0.2,0.15]
+        w.insert([paths[0]])
+        wait(180)
+        stack = [[paths[0],[0,.2,-90,0,0,0,0,*defaults(ROTATE)],None],
+                 [paths[1],[0,.2,90,0,0,0,0],None]]
+        w.layers.write(stack,1)
+        wait(220)
+        view = w.view
+        QTest.keyClick(view,Qt.Key_A,Qt.ShiftModifier)
+        self.assertTrue(view.whole)
+        self.assertEqual(len(view.controls),11)
+        start = next(pt.toPoint() for pt,k in view.controls if k=="Move")
+        end = start+QPoint(0,90)
+        QTest.mousePress(view,Qt.LeftButton,pos=start)
+        QTest.mouseMove(view,end)
+        QTest.mouseRelease(view,Qt.LeftButton,pos=end)
+        wait(120)
+        self.assertTrue(view.whole)
+        self.assertEqual(rows(w.items.currentItem()),stack)
+        data = w.items.currentItem().data(CLIP_DATA)
+        self.assertGreater(data["pose"][2],60)
+        QTest.keyClick(view,Qt.Key_Escape)
+        self.assertFalse(view.whole)
+        w.keys.history(False)
+        self.assertNotIn("clip_data",w.project_data())
+        w.keys.history(True)
+        wait(280)
+        self.assertEqual(w.project_data()["clip_data"][0],data)
+        w.tree.fx.write(0,-1,[["Soft",list(defaults(BLUR))]],0)
+        wait(420)
+        before = w.project_data()
+        validate(before)
+        seq = w.sequence()
+        frame = render_frame(seq, plan(seq)[0], 0.25, True, "black")
+        self.assertGreater(frame.pixelColor(426,336+round(data["pose"][2])).blue(),180)
+        def done():
+            for _ in range(100):
+                wait(60)
+                if not w.busy and not w.tree.saved.rendering:
+                    break
+        with patch("timeline.build",side_effect=ValueError("No space")):
+            w.tree.saved.flatten(w.tree.leaves[0])
+            done()
+            self.assertEqual(w.project_data(),before)
+        w.tree.saved.flatten(w.tree.leaves[0])
+        done()
+        after = w.project_data()
+        self.assertEqual(len(rows(w.items.currentItem())),1,w.status.text())
+        video=Path(after["items"][0][0])
+        self.assertTrue(video.exists())
+        self.assertEqual(video.suffix,".mp4")
+        self.assertEqual(after["items"][0][1][:4],before["items"][0][1][:4])
+        for local in (False,True):
+            w.keys.history(False,clip=local)
+            wait(300)
+            self.assertEqual(w.project_data(),before)
+            w.keys.history(True,clip=local)
+            wait(300)
+            self.assertEqual(w.project_data(),after)
+        out=self.folder / "flattened.spinshow"
+        w.save_project(out)
+        self.assertTrue(Path(load_saved(out,w.library)["items"][0][0]).is_file())
+
+    def test_rotation_pivots(self):
+        from PySide6.QtCore import QRectF
+        from layers import rows
+
+        w = self.w
+        file = self.folder / "pivot.png"
+        Image.new("RGB", (80,80), "green").save(file)
+        w.insert([str(file)])
+        view = w.view
+        wait(220)
+        for shift in (True,False):
+            w.layers.write([[str(file),[0,.4,110,35,0,0,0],None]],0)
+            wait(180)
+            start = next(pt for pt,k in view.controls if k=="Rotate")
+            pivot = QRectF(view.rect()).center()
+            if shift:
+                pivot += QPointF(110,35)*view.factor
+            delta = start-pivot
+            end = pivot + QPointF(-delta.y(),delta.x())
+            QTest.mousePress(view,Qt.LeftButton,Qt.ShiftModifier if shift else Qt.NoModifier,start.toPoint())
+            QTest.mouseMove(view,end.toPoint())
+            self.assertEqual(view.values[5],90)
+            center, radius = view.rotation_ring()
+            self.assertAlmostEqual(center.y(),pivot.y(),delta=1)
+            marker = (center + QPointF(radius-8,0)).toPoint()
+            self.assertEqual(view.pixmap().toImage().pixelColor(marker).name(), "#ffc477")
+            self.assertEqual(view.pointer_step(center+QPointF(radius+3,0)),5)
+            self.assertEqual(view.pointer_step(center+QPointF(radius-2,0)),15)
+            self.assertEqual(view.pointer_step(center),45)
+            if shift:
+                self.assertLess(view.angle_rect.center().x()-pivot.x(),view.display_radius-40)
+            self.assertEqual(view.values[1:3],(110,35) if shift else (-35,110))
+            if not shift:
+                QTest.keyPress(view, Qt.Key_Shift)
+                self.assertTrue(view.image_pivot)
+                QTest.keyRelease(view, Qt.Key_Shift)
+                self.assertFalse(view.image_pivot)
+            QTest.mouseRelease(view,Qt.LeftButton,pos=end.toPoint())
+            self.assertEqual(rows(w.items.currentItem())[0][1][2:4],list(view.values[1:3]))
 
     def test_rotation_zones(self):
         from PySide6.QtCore import QLineF, QRectF
@@ -652,6 +1900,34 @@ class Controls(unittest.TestCase):
         self.assertEqual(view.values[5], 0)
         self.assertEqual(angle_text(view.values[5]), "0°")
 
+    def test_zoom_fits_all_layers_independent_of_selection(self):
+        w = self.w
+        image = self.folder / "zoom.png"
+        Image.new("RGB", (100, 100), "green").save(image)
+        w.insert([str(image)])
+        w.layers.write(
+            [
+                [str(image), [0, 0.35], None],
+                [str(image), [0, 1.6, 0, 32, 0, 0, 12], None],
+                [str(image), [0, 0.6], None],
+            ],
+            1,
+        )
+        wait(300)
+        fit = w.view.preview_side()
+        self.assertLess(fit, min(w.view.width(), w.view.height()) - 12)
+        for i in (0, 2, -1, 1):
+            w.layers.select(i)
+            self.assertEqual(w.view.preview_side(), fit)
+        w.layers.select_many({0, 2}, 0)
+        self.assertEqual(w.view.preview_side(), fit)
+        w.layers.select_all()
+        self.assertEqual(w.view.preview_side(), fit)
+        w.layers.select(1)
+        w.layers.reset_pose(False)
+        wait(220)
+        self.assertGreater(w.view.preview_side(), fit)
+
     def test_handle_zoom(self):
         from PySide6.QtCore import QRectF
         import math
@@ -743,6 +2019,97 @@ class Controls(unittest.TestCase):
             self.assertAlmostEqual(view.box.width(), 638, delta=0.1)
             QTest.mouseRelease(view, Qt.LeftButton, pos=view.points[2].toPoint())
             self.assertEqual(view.values[0], 1)
+
+    def test_show_publish_ignores_selection(self):
+        from preview_tree import CHAIN
+        w = self.w
+        paths = []
+        for color in ("red", "green", "blue"):
+            path = self.folder / (color + ".png")
+            Image.new("RGB", (80, 60), color).save(path)
+            paths.append(str(path))
+        w.title.setText("Full program")
+        w.show_timing = [2, 0, 0, 0]
+        w.insert(paths)
+        for i in (1, 2):
+            w.items.item(i).setData(CHAIN, [["nested", "Nested"]])
+        w.sync()
+        wait(180)
+        w.guard = Mock()
+        w.guard.poll.return_value = None
+        w.connected = True
+        entries = [("A", b"12345678", 10)]
+        self.assertIn("entire show", w.copy_up.toolTip())
+        for node, expected in [(w.tree.leaves[1], (1, 2)), (w.tree.groups[1], (1, 3))]:
+            w.tree.setCurrentItem(node)
+            self.assertEqual(w.preview_range(), expected)
+            with (patch.object(w, "online") as online,
+                  patch.object(w, "confirm_removal", return_value=True) as confirm,
+                  patch("studio.publish_show") as send):
+                w.copy_up.click()
+                online.call_args.args[1]((entries, (1, 1)))
+                self.assertEqual(confirm.call_args.args[2:], ("Full program", 6, 3))
+                online.call_args.args[0]()
+                project, items = send.call_args.args[1:3]
+                self.assertEqual(project["name"], "Full program")
+                self.assertEqual([item[0] for item in items], paths)
+                w.sending = False
+                w.lock_editing(False)
+
+    def test_publish_from_library(self):
+        from packages import write_package
+        w = self.w
+        image = self.folder / "red.png"
+        Image.new("RGB", (80, 60), "red").save(image)
+        w.title.setText("Editable draft")
+        w.insert([str(image)])
+        wait(180)
+        original = w.project_data()
+        path = w.shows / "Saved.spinshow"
+        doc = dict(name="Saved", fit=1, padding="#123456",
+                   items=[[str(image), [n, 0, 0, 0], None] for n in (2, 3)])
+        write_package(path, doc, w.library)
+        lib = w.show_library
+        w.tabs.setCurrentWidget(lib)
+        wait()
+        self.assertFalse(lib.publish_button.isEnabled())
+        lib.search.setText("Saved")
+        lib.refresh(path)
+        self.assertTrue(lib.publish_button.isEnabled())
+        lib.list.clearSelection()
+        w.lock_editing(True)
+        w.lock_editing(False)
+        self.assertFalse(lib.publish_button.isEnabled())
+        lib.refresh(path)
+        lib.search.setText("unmatched name")
+        self.assertFalse(lib.publish_button.isEnabled())
+        lib.search.clear()
+        lib.refresh(path)
+        self.assertTrue(lib.publish_button.isEnabled())
+        w.guard = Mock()
+        w.guard.poll.return_value = None
+        w.connected = True
+        entries = [("A", b"12345678", 10)]
+        with (patch.object(w, "online") as online,
+              patch.object(w, "confirm_removal", return_value=False) as confirm,
+              patch("studio.publish_show") as send):
+            lib.publish_button.click()
+            check = online.call_args.args[1]
+            check((entries, (1, 1)))
+            self.assertEqual(confirm.call_args.args[2:], ("Saved", 5, 2))
+            self.assertEqual(online.call_count, 1)
+            self.assertEqual(w.project_data(), original)
+            confirm.return_value = True
+            check((entries, (1, 1)))
+            self.assertEqual(online.call_count, 2)
+            online.call_args.args[0]()
+            project, items = send.call_args.args[1:3]
+            self.assertEqual(project["name"], "Saved")
+            self.assertEqual(project["padding"], "#123456")
+            self.assertEqual([row[1] for row in items], [2, 3])
+            self.assertEqual(w.project_data(), original)
+            w.sending = False
+            w.lock_editing(False)
 
     def test_publish_progress(self):
         import struct

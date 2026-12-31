@@ -4,6 +4,12 @@
 
 Use the [latest GitHub release](https://github.com/tomservaux/SpinShow/releases/latest). Download the installer for your platform and **SHA256SUMS**. Finish setup while connected to the internet. Many fans provide Wi-Fi without internet access.
 
+## Upgrading to 0.1.3
+
+Save open work before updating. Keep a backup of any shows you also use on an older installation. Version 0.1.3 reads earlier projects, but older versions may reject or omit groups, motion paths, delayed effects and other new editing data. Keep original media alongside working copies. A portable **.spinshow** save includes available source files.
+
+After installing, open **Settings → Updates** to verify the version. For an offline check, open the bundled Ember example, select both layers, and press **Ctrl+G**. The Show tree should display one group with two editable children. Close the demo without publishing to keep the display unchanged.
+
 ## Linux
 
 Use an x86-64 desktop with a working Qt 6 graphics stack. For display control you also need NetworkManager, nmcli, iproute2 and a Wi-Fi adapter. The editor runs offline without a fan. Use an ordinary desktop account. Allow several GB for the environment, download cache and renders.

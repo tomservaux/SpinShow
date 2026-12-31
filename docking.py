@@ -106,8 +106,7 @@ class Docks:
             hint.hide()
             self.hints.append(hint)
 
-    def setup(self, actions):
-        self.actions = actions
+    def setup(self):
         tabs = self.groups[0]
         self.pages = {tabs.tabText(i): tabs.widget(i) for i in range(tabs.count())}
         self.restore(read_json(self.path))
@@ -115,6 +114,11 @@ class Docks:
 
     def restore(self, data):
         order = data.get("sides")
+        if isinstance(order, list) and all(isinstance(side, list) for side in order):
+            order = [
+                ["Show" if n == "Preview" else n for n in side if n != "Layers"]
+                for side in order
+            ]
         if not (
             isinstance(order, list)
             and len(order) == 2
@@ -149,10 +153,6 @@ class Docks:
                 min(405, max(265, tabs.tabBar().sizeHint().width() + 8))
             )
             panel.setVisible(tabs.count() > 0)
-        host = self.panels[0 if self.groups[0].count() else 1]
-        if self.actions.parent() is not host:
-            host.layout().addWidget(self.actions)
-        self.actions.show()
         QTimer.singleShot(0, self.window.view, self.window.paint_preview)
 
     def save(self):

@@ -7,7 +7,7 @@ from PySide6.QtCore import QObject, QEvent, QTimer, Qt, QMimeData
 from PySide6.QtGui import QShortcut, QKeySequence
 from PySide6.QtWidgets import QApplication, QAbstractSpinBox, QMessageBox
 from icons import Action
-from layers import BACKGROUND, LAYER_NAMES
+from layers import BACKGROUND, LAYER_NAMES, CLIP_DATA
 from history import capture, CLIP_ID, Track
 from dataclasses import replace
 
@@ -17,8 +17,12 @@ Space &nbsp; Play or pause &nbsp; · &nbsp; Esc &nbsp; Stop<br>
 ← / → &nbsp; Seek one second &nbsp; · &nbsp; Shift &nbsp; Five seconds<br>
 , / . &nbsp; Step one frame &nbsp; · &nbsp; Home / End &nbsp; First / last frame<br>
 Up / Down &nbsp; Select previous / next clip<br><br>
+<b>Animations and effects</b><br>Ctrl + C / X / V &nbsp; Copy, cut or paste to a layer, clip or show<br>
+Ctrl + D &nbsp; Duplicate &nbsp; · &nbsp; Ctrl + Up / Down &nbsp; Reorder<br>
+F2 &nbsp; Rename &nbsp; · &nbsp; Enter &nbsp; Edit &nbsp; · &nbsp; Delete &nbsp; Remove<br><br>
+<b>Layers</b><br>Ctrl + G &nbsp; Group selected layers · Ctrl + Shift + G &nbsp; Ungroup<br>Shift + A &nbsp; Toggle whole-clip handles<br>Ctrl + A &nbsp; Select all layers and show combined handles<br>Ctrl-click toggles layers · Shift-click selects a range<br><br>
 <b>Clips</b><br>
-Enter or F2 &nbsp; Edit &nbsp; · &nbsp; Delete &nbsp; Remove with confirmation<br>
+F2 &nbsp; Rename in Show &nbsp; · &nbsp; Enter &nbsp; Edit &nbsp; · &nbsp; Delete &nbsp; Remove with confirmation<br>
 Ctrl + Up / Down &nbsp; Move the selected clip<br>
 Ctrl + C / X / V &nbsp; Copy, cut or paste &nbsp; · &nbsp; Ctrl + D &nbsp; Duplicate<br>
 Ctrl + Z &nbsp; Undo &nbsp; · &nbsp; Ctrl + Shift + Z or Ctrl + Y &nbsp; Redo<br><br>
@@ -36,6 +40,7 @@ class EditorKeys(QObject):
         self.w = w
         self.saved_path = None
         self.clip = None
+        self.layer_copy = None
         self.pending = QTimer(self)
         self.pending.setSingleShot(True)
         self.pending.timeout.connect(self.record)
@@ -52,7 +57,7 @@ class EditorKeys(QObject):
         ):
             signal.connect(self.changed)
         w.items.currentRowChanged.connect(self.selection)
-        for widget in (w, w.items, w.strip, w.view, w.title, w.snap, *w.timing):
+        for widget in (w, w.items, w.tree, w.strip, w.view, w.title, w.snap, *w.timing):
             widget.installEventFilter(self)
         for widget in (w.strip, w.view):
             widget.setFocusPolicy(Qt.StrongFocus)
@@ -153,10 +158,13 @@ class EditorKeys(QObject):
                 target = track.cursor + delta
             if not 0 <= target < len(track.versions) or target == track.cursor:
                 return
-            (path, timing, design), extra, bg, names, _ = track.versions[target]
+            (path, timing, design), extra, bg, (names, labels), _ = track.versions[
+                target
+            ]
             stack = [[path, timing[4:], design], *extra]
             item = w.items.currentItem()
             item.setData(LAYER_NAMES, names or None)
+            item.setData(CLIP_DATA, labels or None)
             item.setData(BACKGROUND, bg)
             item.setData(Qt.UserRole + 1, timing)
             w.layers.write(stack, min(max(w.layers.index, 0), len(stack) - 1))
@@ -195,6 +203,71 @@ class EditorKeys(QObject):
             "Restored " + ("clip" if clip else "show") + f" · Step {target + 1}"
         )
 
+    def layer_key(self, node, key):
+        from layers import rows, layer_names, effect_names, set_names, set_effect_names, groups, save_groups
+        from copy import deepcopy
+
+        w = self.w
+        item = w.items.currentItem()
+        media = rows(item)
+        if not media:
+            return False
+        mime_type = "application/x-spinshow-layers"
+        clipboard = QApplication.clipboard()
+        if key == Qt.Key_V:
+            if (
+                not self.layer_copy
+                or not clipboard.mimeData()
+                or not clipboard.mimeData().hasFormat(mime_type)
+            ):
+                return False
+            copied, copied_groups = deepcopy(self.layer_copy)
+        elif (
+            getattr(node, "layer", -1) != -1
+            and node.effect < 0
+            and key in (Qt.Key_C, Qt.Key_X, Qt.Key_D)
+        ):
+            indices = sorted(w.layers.multiple or {node.layer})
+            names, aliases = layer_names(item), effect_names(item)
+            copied = [(media[i], names[i], aliases[i]) for i in indices]
+            copied_groups = [
+                dict(g, members=[indices.index(i) for i in g["members"]])
+                for g in groups(item) if set(g["members"]).issubset(indices)
+            ]
+            if any(row[0].startswith("ms52://") for row, _, _ in copied):
+                w.status.setText("Link the original before copying layers.")
+                return True
+            if key != Qt.Key_D:
+                self.layer_copy = copied, copied_groups
+                mime = QMimeData()
+                mime.setData(mime_type, b"1")
+                clipboard.setMimeData(mime)
+                w.status.setText(f"Copied {len(copied)} layer(s)")
+                if key == Qt.Key_X:
+                    if len(indices) < len(media):
+                        w.layers.remove()
+                    else:
+                        w.status.setText(
+                            "Layers copied • Keep at least one layer in the clip"
+                        )
+                return True
+        else:
+            return False
+        first = len(media)
+        set_names(item, layer_names(item) + [name for _, name, _ in copied])
+        set_effect_names(item, effect_names(item) + [fx for _, _, fx in copied])
+        media.extend(row for row, _, _ in copied)
+        entries = groups(item)
+        entries.extend(dict(g, members=[i+first for i in g["members"]]) for g in copied_groups)
+        save_groups(item, entries)
+        if len(copied_groups) == 1 and len(copied_groups[0]["members"]) == len(copied):
+            w.layers.write(media, -1-len(entries))
+            return True
+        w.layers.write(media, len(media) - 1)
+        if len(copied) > 1:
+            w.layers.select_many(set(range(first, len(media))), first)
+        return True
+
     def copy(self):
         item = self.w.items.currentItem()
         if not item:
@@ -208,7 +281,7 @@ class EditorKeys(QObject):
 
     def paste(self, duplicate=False):
         w = self.w
-        row = w.items.currentRow() + 1
+        row, path = w.tree.destination()
         if duplicate:
             item = w.items.currentItem()
         else:
@@ -224,7 +297,10 @@ class EditorKeys(QObject):
         if not item:
             return
         duplicate_item = item.clone()
+        from preview_tree import CHAIN
+
         duplicate_item.setData(CLIP_ID, None)
+        duplicate_item.setData(CHAIN, path or None)
         w.items.insertItem(row, duplicate_item)
         w.sync()
         w.items.setCurrentRow(row)
@@ -253,6 +329,12 @@ class EditorKeys(QObject):
             return False
         key = event.key()
         mod = event.modifiers() & ~Qt.KeypadModifier
+        if key == Qt.Key_Escape and w.view.box_press:
+            w.view.cancel_box()
+            return True
+        if w.strip.action == "merge" and key == Qt.Key_Escape:
+            w.strip.cancel_merge()
+            return True
         if obj is w.title or isinstance(obj, QAbstractSpinBox):
             if key == Qt.Key_Escape:
                 if isinstance(obj, QAbstractSpinBox):
@@ -264,6 +346,7 @@ class EditorKeys(QObject):
             None,
             w,
             w.items,
+            w.tree,
             w.strip,
             w.view,
         ):
@@ -279,6 +362,17 @@ class EditorKeys(QObject):
             return False
         if w.sending or w.scrub_track or w.strip.action or w.view.drag:
             return False
+        if (
+            not w.stream
+            and not w.tree.state() == w.tree.State.EditingState
+            and (
+                (key == Qt.Key_A and mod == Qt.ShiftModifier)
+                or (key == Qt.Key_Escape and w.view.whole)
+            )
+        ):
+            if not event.isAutoRepeat():
+                w.view.toggle_whole()
+            return True
         if event.isAutoRepeat() and key not in (
             Qt.Key_Left,
             Qt.Key_Right,
@@ -288,6 +382,82 @@ class EditorKeys(QObject):
             Qt.Key_Period,
         ):
             return True
+        if w.tree.state() == w.tree.State.EditingState:
+            return False
+        if (
+            mod == Qt.ControlModifier
+            and key == Qt.Key_A
+            and obj in (w.tree, w.view, w.strip, w)
+        ):
+            w.layers.select_all()
+            return True
+        if key == Qt.Key_G and obj in (w.tree, w.view, w):
+            if mod == (Qt.ControlModifier | Qt.ShiftModifier):
+                w.layers.ungroup()
+                return True
+            if mod == Qt.ControlModifier:
+                w.layers.group_selected()
+                return True
+        if w.layers.multiple and obj in (w.tree, w.view, w):
+            if key == Qt.Key_Escape:
+                w.layers.select(-1)
+                return True
+            if key in (Qt.Key_Delete, Qt.Key_Backspace):
+                w.layers.remove()
+                return True
+            if mod == Qt.ControlModifier and key in (Qt.Key_Up, Qt.Key_Down):
+                w.layers.reorder(1 if key == Qt.Key_Up else -1)
+                return True
+        if (
+            obj in (w.strip, w.view, w.items)
+            and mod == Qt.ControlModifier
+            and key == Qt.Key_V
+            and w.tree.fx.available()
+        ):
+            row = w.items.currentRow()
+            if 0 <= row < len(w.tree.leaves):
+                target = w.tree.leaves[row]
+                if w.layers.index < -1:
+                    target = target.group_nodes[w.layers.index]
+                w.tree.fx.paste(target)
+            return True
+        if obj is w.tree:
+            node = w.tree.currentItem()
+            if (
+                node
+                and mod == Qt.ControlModifier
+                and (w.tree.fx.key(node, key) or self.layer_key(node, key))
+            ):
+                return True
+            if node and key == Qt.Key_F2 and mod == Qt.NoModifier:
+                if not w.layers.multiple or w.layers.index < -1:
+                    w.tree.rename_current()
+                return True
+            if node and hasattr(node, "layer") and mod == Qt.NoModifier:
+                if key in (Qt.Key_Delete, Qt.Key_Backspace):
+                    w.layers.remove()
+                    return True
+                if key in (Qt.Key_Enter, Qt.Key_Return, Qt.Key_F2):
+                    w.layers.activate()
+                    return True
+            if mod == Qt.NoModifier and (
+                key in (Qt.Key_Up, Qt.Key_Down)
+                or (
+                    node
+                    and (node.group or hasattr(node, "layer"))
+                    and key in (Qt.Key_Left, Qt.Key_Right)
+                )
+            ):
+                return False
+            if node and node.group:
+                if key in (Qt.Key_Delete, Qt.Key_Backspace):
+                    w.tree.remove_selected()
+                    return True
+                if key in (Qt.Key_Enter, Qt.Key_Return):
+                    node.setExpanded(not node.isExpanded())
+                    return True
+                if mod == Qt.ControlModifier and key in (Qt.Key_Up, Qt.Key_Down):
+                    return True
         row = w.items.currentRow()
         if mod == Qt.ControlModifier:
             if key in (Qt.Key_Up, Qt.Key_Down):
@@ -326,6 +496,10 @@ class EditorKeys(QObject):
             w.stop()
         elif key in (Qt.Key_Delete, Qt.Key_Backspace):
             w.remove()
+        elif key == Qt.Key_F2 and row >= 0:
+            w.tree.setCurrentItem(w.tree.leaves[row])
+            w.tree.setFocus()
+            w.tree.rename_current()
         elif key in (Qt.Key_Enter, Qt.Key_Return, Qt.Key_F2):
             w.edit_current()
         elif key in (Qt.Key_Home, Qt.Key_End):

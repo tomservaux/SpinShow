@@ -143,7 +143,7 @@ class Library:
                 continue
         return found
 
-    def capture(self, items):
+    def capture(self, items, display_name=None):
         rows = []
         for name, key, seconds in items:
             if len(key) != 8 or not 0 <= seconds <= 65535:
@@ -156,6 +156,7 @@ class Library:
         doc = {
             "version": 1,
             "display": self.device,
+            "display_name": display_name or self.device,
             "captured_utc": datetime.now(timezone.utc).isoformat(),
             "signature": signature,
             "playlist": rows,

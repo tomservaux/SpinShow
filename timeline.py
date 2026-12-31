@@ -58,6 +58,11 @@ class Strip(QWidget):
         super().__init__()
         self.setFixedHeight(56)
         self.remote = remote
+        self.merge_target = None
+        self.folded = {}
+        self.starts = {}
+        self.bands = {}
+        self.numbers = {}
         self.tracking = False
         self.cue_mode = False
         self.snap = 0.0
@@ -93,17 +98,54 @@ class Strip(QWidget):
             [tuple(it[6:]) for it in items],
         )
         self.index = index
-        self.setMinimumWidth(len(items) * 88)
+        if not hasattr(self, "tree"):
+            self.update_width()
         self.update()
 
+    def update_width(self):
+        self.visible_slots = [
+            i
+            for i in range(len(self.items))
+            if i not in self.folded or self.folded[i].start == i
+        ]
+        self.setMinimumWidth(sum(self.slot_width(i) for i in self.visible_slots))
+
+    def slot_width(self, i):
+        return (142 if i in self.folded else 88) + 16 * max(
+            0, len(self.starts.get(i, ())) - 1
+        )
+
     def bounds(self):
-        extra = max(0, self.width() - 4 - 85 * len(self.items))
+        if not self.folded and not self.starts:
+            extra = max(0, self.width() - 4 - 85 * len(self.items))
+            edges = [2.0]
+            for _, _, dur, _, _, cross in self.items:
+                edges.append(
+                    edges[-1] + 85 + extra * (dur - cross) / max(0.001, self.total)
+                )
+            return edges
+        extra = max(0, self.width() - 4 - self.minimumWidth())
         edges = [2.0]
-        for _, _, dur, _, _, cross in self.items:
-            edges.append(
-                edges[-1] + 85 + extra * (dur - cross) / max(0.001, self.total)
+        for i in self.visible_slots:
+            end = self.folded[i].end if i in self.folded else i + 1
+            span = sum(row[2] - row[5] for row in self.items[i:end])
+            rate = self.slot_width(i) / max(0.001, span) + extra / max(
+                0.001, self.total
             )
+            for row in self.items[i:end]:
+                edges.append(edges[-1] + (row[2] - row[5]) * rate)
         return edges
+
+    def toggle_at(self, pos):
+        if not self.starts or pos.y() >= 14:
+            return None
+        i = self.hit(pos.x())
+        if i in self.folded:
+            i = self.folded[i].start
+        offset = pos.x() - self.bounds()[i] - 8
+        n = int(offset // 16)
+        groups = self.starts.get(i, ())
+        return groups[n] if 0 <= n < len(groups) else None
 
     def playhead_x(self):
         edges = self.bounds()
@@ -128,6 +170,11 @@ class Strip(QWidget):
 
     def slot(self, x):
         b = self.bounds()
+        if self.folded:
+            i = self.hit(x)
+            if i in self.folded:
+                node = self.folded[i]
+                return node.start if x < (b[node.start] + b[node.end]) / 2 else node.end
         if self.snap and self.items and not self.remote:
             i = self.hit(x)
             _, start, duration, _, _, cross = self.items[i]
@@ -140,7 +187,10 @@ class Strip(QWidget):
                 return 0
             if x >= b[-1] - 3:
                 return len(self.items)
-            return min(range(len(cuts)), key=lambda k: abs(cuts[k] - quantized))
+            return min(
+                self.visible_slots + [len(self.items)],
+                key=lambda k: abs(cuts[k] - quantized),
+            )
         return sum(x >= (l + r) / 2 for l, r in zip(b, b[1:]))
 
     def hit(self, x):
@@ -172,10 +222,37 @@ class Strip(QWidget):
         p.setFont(font)
         b = self.bounds()
         for i, (path, start, dur, fi, fo, x) in enumerate(self.items):
+            group = self.folded.get(i)
+            if group and group.start != i:
+                continue
+            end = group.end if group else i + 1
+            if group:
+                last = self.items[end - 1]
+                dur = round(last[1] + last[2] - start, 3)
+                x = last[5]
             l = b[i]
-            w = b[i + 1] - l
+            w = b[end] - l
+            offset = 4
+            for node in self.starts.get(i, ()):
+                offset = max(offset, 8)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(node.tint))
+                p.drawRoundedRect(QRectF(l + offset, 0, 14, 13), 3, 3)
+                p.setPen(QPen(QColor("#101924"), 1.6))
+                cx = int(l + offset + 7)
+                p.drawLine(cx - 4, 6, cx + 4, 6)
+                if not node.isExpanded():
+                    p.drawLine(cx, 2, cx, 10)
+                offset += 16
             p.setPen(QColor("#b8ccd8"))
-            p.drawText(QRectF(l + 4, -1, w - 5, 14), Qt.AlignLeft, f"{start:g}s")
+            label = f"{start:g}s"
+            if i in self.starts and not group:
+                label += "  " + self.starts[i][-1].text(0)
+            p.drawText(
+                QRectF(l + offset, -1, w - offset - 2, 14),
+                Qt.AlignLeft,
+                p.fontMetrics().elidedText(label, Qt.ElideRight, int(w - offset - 2)),
+            )
             p.setPen(
                 QPen(QColor("#8ae2ce") if i == self.index else QColor("#536888"), 1)
             )
@@ -186,6 +263,13 @@ class Strip(QWidget):
                     else ["#314968", "#474168", "#294f60"][i % 3]
                 )
             )
+            if i in self.bands:
+                tint = QColor(self.bands[i].tint)
+                active = i in self.numbers if self.numbers else i <= self.index < end
+                p.setBrush(tint.darker(200 if active else 295 if i % 2 else 260))
+                p.setPen(
+                    QPen(QColor("#ffffff") if active else tint, 2 if active else 1)
+                )
             p.drawRoundedRect(QRectF(l + 1, 14, w - 3, 41), 5, 5)
             p.setPen(Qt.white)
             title = (
@@ -200,6 +284,16 @@ class Strip(QWidget):
             title = re.sub(
                 r"[_ -]+\d{3,5}x\d{3,5}(?:px)?(?:_en)?(?=_|$)", "", title, flags=re.I
             ).replace("_", " ")
+            if group:
+                title = group.text(0)
+            elif (
+                not self.remote and hasattr(self, "tree") and i < len(self.tree.leaves)
+            ):
+                from layers import CLIP_DATA
+
+                title = (self.tree.leaves[i].clip.data(CLIP_DATA) or {}).get(
+                    "clip"
+                ) or title
             fm = p.fontMetrics()
             pad = 5 if self.remote else 9
             room = int(w) - 2 * pad - 1
@@ -233,9 +327,17 @@ class Strip(QWidget):
                 Qt.AlignLeft,
                 f"{dur:g}s" + (f" ⇄ {x:g}s" if x and w > 108 else ""),
             )
-            if not self.remote:
+            if not self.remote and not group:
                 p.fillRect(QRectF(l + 3, 26, 2, 15), QColor("#bed4de"))
                 p.fillRect(QRectF(b[i + 1] - 7, 26, 2, 15), QColor("#bed4de"))
+            if i in self.numbers:
+                num = str(self.numbers[i])
+                width = max(18, p.fontMetrics().horizontalAdvance(num) + 8)
+                badge = QRectF(l + 8, 16, width, 17)
+                p.setBrush(QColor("#89f5dc"))
+                p.setPen(QPen(QColor("#0b1c26"), 1))
+                p.drawRoundedRect(badge, 5, 5)
+                p.drawText(badge, Qt.AlignCenter, num)
         if self.items and (not self.remote or self.tracking):
             x = self.playhead_x()
             color = QColor("#ffb76e" if self.remote else "#65ffde")
@@ -256,6 +358,13 @@ class Strip(QWidget):
                     ]
                 )
             )
+        if self.merge_target is not None and self.merge_target < len(self.items):
+            i = self.merge_target
+            box = QRectF(b[i] + 2, 15, b[i + 1] - b[i] - 5, 39)
+            p.setBrush(QColor(9, 32, 35, 225))
+            p.setPen(QPen(QColor("#80ffea"), 2))
+            p.drawRoundedRect(box, 5, 5)
+            p.drawText(box, Qt.AlignCenter, "+ Add layers")
         if self.marker is not None:
             at = int(b[min(self.marker, len(self.items))])
             p.setPen(QPen(QColor("#80ffea"), 4))
@@ -268,6 +377,8 @@ class Strip(QWidget):
             return True
         if self.remote and not self.tracking:
             return False
+        if self.hit(x) in self.folded:
+            return abs(x - self.playhead_x()) <= 6
         # Keep edge grips available for trimming even at a cut.
         return abs(x - self.playhead_x()) <= (10 if self.remote else 6) and (
             self.remote or min(abs(x - b) for b in self.bounds()) >= 8
@@ -285,6 +396,15 @@ class Strip(QWidget):
         i = self.hit(x)
         b = self.bounds()
         self.previews.hide()
+        toggle = self.toggle_at(event.position())
+        if toggle:
+            self.tree.toggle(toggle)
+            return
+        if hasattr(self, "tree") and event.modifiers() & (
+            Qt.ControlModifier | Qt.ShiftModifier
+        ):
+            self.tree.pick(i, event.modifiers())
+            return
         self.anchor = x
         self.src = i
         self.original = self.items[i][2]
@@ -295,6 +415,8 @@ class Strip(QWidget):
             self.setCursor(Qt.ClosedHandCursor)
             self.scrubStarted.emit()
             self.scrub(x)
+        elif i in self.folded:
+            self.action = "group"
         elif not self.remote and min(x - b[i], b[i + 1] - x) < 11:
             self.action = "trim"
             self.left = x - b[i] < 11
@@ -327,6 +449,31 @@ class Strip(QWidget):
         elif x - bar.value() > viewport.width() - 24:
             bar.setValue(bar.value() + 16)
 
+    def merge_hit(self, event):
+        pos = event.position()
+        if 14 <= pos.y() < self.height() and 2 <= pos.x() < self.bounds()[-1]:
+            index = self.hit(pos.x())
+        else:
+            point = self.tree.viewport().mapFromGlobal(event.globalPosition().toPoint())
+            node = (
+                self.tree.itemAt(point)
+                if self.tree.viewport().rect().contains(point)
+                else None
+            )
+            if not node or node.group:
+                return None
+            index = node.start
+        if index != self.src and index not in self.folded:
+            return index
+
+    def cancel_merge(self):
+        self.merge_target = None
+        self.action = None
+        self.marker = None
+        QToolTip.hideText()
+        self.unsetCursor()
+        self.update()
+
     def mouseMoveEvent(self, event):
         if not self.items:
             return
@@ -335,6 +482,11 @@ class Strip(QWidget):
             if self.remote:
                 self.previews.point(self.hit(x))
                 self.setCursor(Qt.ArrowCursor)
+                return
+            toggle = self.toggle_at(event.position())
+            if toggle:
+                self.previews.hide()
+                self.setCursor(Qt.PointingHandCursor)
                 return
             if self.on_playhead(event):
                 self.previews.hide()
@@ -346,9 +498,33 @@ class Strip(QWidget):
             self.setCursor(
                 Qt.SizeHorCursor
                 if not self.remote
+                and i not in self.folded
                 and min(x - self.bounds()[i], self.bounds()[i + 1] - x) < 11
                 else Qt.OpenHandCursor
             )
+            return
+        if (
+            self.action == "move"
+            and hasattr(self, "tree")
+            and (event.position().y() < 0 or event.position().y() >= self.height())
+        ):
+            self.action = "merge"
+            self.marker = None
+        if self.action == "merge":
+            self.merge_target = self.merge_hit(event)
+            target = self.merge_target
+            self.setCursor(
+                Qt.DragCopyCursor if target is not None else Qt.ForbiddenCursor
+            )
+            note = (
+                f"Layer on clip {target + 1}"
+                if target is not None
+                else "Drop on another clip to merge • Esc cancels"
+            )
+            QToolTip.showText(
+                event.globalPosition().toPoint() + QPoint(10, -42), note, self
+            )
+            self.update()
             return
         if self.action == "seek":
             self.scroll_edge(x)
@@ -393,6 +569,12 @@ class Strip(QWidget):
     def mouseReleaseEvent(self, event):
         QToolTip.hideText()
         action = self.action
+        if action == "merge":
+            target = self.merge_hit(event)
+            self.cancel_merge()
+            if target is not None:
+                self.tree.merge(self.src, target)
+            return
         if action == "seek":
             self.scrub(event.position().x())
             self.scrubEnded.emit()
@@ -401,8 +583,17 @@ class Strip(QWidget):
         mark = self.marker
         self.marker = None
         self.update()
+        if action == "group" and self.src in self.folded:
+            group = self.folded[self.src]
+            if mark is None:
+                self.tree.setCurrentItem(group)
+            else:
+                self.tree.move_folded(group, mark)
         if action == "move" and self.items:
             if mark is None:
+                if self.numbers:
+                    self.tree.select_row(self.src)
+                    self.tree.selection_changed()
                 self.scrub(event.position().x())
             else:
                 dest = mark - int(mark > self.src)
@@ -521,7 +712,9 @@ def build(
             pose, color = palette(items[i][6:], padding)
             if color == "clear" and preview_start is None:
                 color = "black"
-            if len(rows) > 1:
+            from composition import clip_fx, group_pose, layered, layer_groups
+
+            if layered(pose):
                 inputs, chain, out = composite(
                     rows,
                     side,
@@ -531,6 +724,9 @@ def build(
                     skip=skipped,
                     first=first,
                     tag=f"group{i}_",
+                    effects=clip_fx(pose),
+                    group_pose_values=group_pose(pose),
+                    groups=layer_groups(pose),
                 )
                 args.extend(inputs)
                 filters.extend(chain)

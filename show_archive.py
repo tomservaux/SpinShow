@@ -15,6 +15,27 @@ def matching_save(library, project):
             saved = load_saved(path, library)
         except Exception:
             continue
+        if saved.get("cards") or project.get("cards"):
+            from copy import deepcopy
+
+            a, b = (deepcopy(doc.get("cards", {})) for doc in (saved, project))
+            if a.keys() != b.keys():
+                continue
+            try:
+                for uid in a:
+                    for left, right in zip(all_rows(a[uid]), all_rows(b[uid])):
+                        if filecmp.cmp(
+                            left[0], library.local_source(right[0]), shallow=False
+                        ):
+                            left[0] = right[0]
+            except OSError:
+                continue
+            if a != b:
+                continue
+        if saved.get("chains") != project.get("chains"):
+            continue
+        if saved.get("clip_data") != project.get("clip_data"):
+            continue
         if saved.get("layer_names") != project.get("layer_names"):
             continue
         if saved.get("backgrounds") != project.get("backgrounds") or saved.get(

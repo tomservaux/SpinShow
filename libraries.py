@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QInputDialog,
+    QMessageBox,
     QLabel,
 )
 from composition import background, extra_rows, sequence_item
@@ -22,18 +23,26 @@ from timeline import plan
 from scrub import render_frame
 
 
-def save_clip(library, project, index, name):
+def clip_document(project, index, name):
     doc = dict(
         name=name,
         items=[project["items"][index]],
         fit=project["fit"],
         padding=background(project, index) or project.get("padding", "clear"),
     )
+    if project.get("clip_data") and project["clip_data"][index]:
+        doc["clip_data"] = [project["clip_data"][index]]
     if project.get("layer_names") and project["layer_names"][index]:
         doc["layer_names"] = [project["layer_names"][index]]
     extra = extra_rows(project, index)
     if extra:
         doc["layers"] = [extra]
+    return doc
+
+
+def save_clip(library, project, index, name, replace=None):
+    doc = clip_document(project, index, name)
+    extra = extra_rows(doc, 0)
     root = library.shows.parent / "Clip Library"
     root.mkdir(parents=True, exist_ok=True)
     title = safe_name(name)
@@ -42,8 +51,19 @@ def save_clip(library, project, index, name):
     while path.exists():
         n += 1
         path = root / f"{title} ({n}).spinclip"
+    if replace:
+        path = Path(replace)
+        if path.suffix.lower() != ".spinclip":
+            raise ValueError("Select a SpinShow clip.")
     file, times, _ = doc["items"][0]
-    items = [sequence_item(library.local_source(file), times, extra)]
+    items = [
+        sequence_item(
+            library.local_source(file),
+            times,
+            extra,
+            clip_data=doc.get("clip_data", [{}])[0],
+        )
+    ]
     thumb = None
     try:
         color = doc["padding"]
@@ -118,6 +138,39 @@ class Browser(QWidget):
             "Insert clip" if clip else "Load Show", self.open_selected
         )
         self.open_button.setEnabled(False)
+        if not clip:
+            self.chain_button = action("Chain show", self.chain_selected)
+            self.chain_button.setEnabled(False)
+            self.chain_button.setToolTip(
+                "Append this show to Preview as an editable copy"
+            )
+
+            self.publish_button = action("Publish", self.publish_selected)
+            self.publish_button.setObjectName("publish")
+            self.publish_button.setFixedSize(53, 30)
+            self.publish_button.setToolTip(
+                "Publish the selected saved show to the active display after confirmation • Keep Preview unchanged"
+            )
+            self.publish_button.setEnabled(False)
+            self.list.itemSelectionChanged.connect(self.update_publish)
+
+    def selected_show(self):
+        selected = self.list.selectedItems()
+        if len(selected) == 1 and not selected[0].isHidden():
+            return selected[0].data(Qt.UserRole)
+
+    def update_publish(self):
+        self.publish_button.setEnabled(bool(self.selected_show()))
+
+    def publish_selected(self):
+        path = self.selected_show()
+        if path:
+            self.w.publish(path)
+
+    def chain_selected(self):
+        item = self.list.currentItem()
+        if item and not item.isHidden():
+            self.w.tree.chain_show(item.data(Qt.UserRole))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -125,6 +178,9 @@ class Browser(QWidget):
 
     def selection(self, index):
         self.open_button.setEnabled(index >= 0 and not self.list.item(index).isHidden())
+        if not self.clip:
+            self.chain_button.setEnabled(self.open_button.isEnabled())
+            self.update_publish()
 
     def filter(self, *_):
         key = self.search.text().casefold()
@@ -135,12 +191,12 @@ class Browser(QWidget):
             if not item.isHidden():
                 visible.append(i)
         if self.list.currentRow() not in visible:
-            self.list.setCurrentRow(visible[0] if visible else -1)
+            self.list.setCurrentRow(visible[0] if self.clip and visible else -1)
         self.count.setText(f"{len(visible)} " + ("clips" if self.clip else "shows"))
         self.selection(self.list.currentRow())
 
     def refresh(self, preferred=None):
-        if not preferred and self.list.currentItem():
+        if not preferred and self.list.currentItem() and self.list.currentItem().isSelected():
             preferred = self.list.currentItem().data(Qt.UserRole)
         self.list.clear()
         if self.clip:
@@ -195,7 +251,7 @@ class Browser(QWidget):
                 self.list.setCurrentItem(item)
         self.filter()
 
-    def save(self):
+    def save(self, replace=None):
         w = self.w
         if w.live or w.sending:
             return
@@ -207,24 +263,41 @@ class Browser(QWidget):
         if i < 0 or w.busy:
             w.status.setText("Select a Preview clip and wait for it to load.")
             return
-        name, ok = QInputDialog.getText(
-            w,
-            "Save clip to library",
-            "Clip name",
-            text=Path(w.items.currentItem().text()).stem,
-        )
+        if replace:
+            if (
+                QMessageBox.question(
+                    w,
+                    "Save clip",
+                    f"Replace the standalone clip at {replace}? Saved shows will stay unchanged.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+            name, ok = Path(replace).stem, True
+        else:
+            name, ok = QInputDialog.getText(
+                w,
+                "Save clip to library",
+                "Clip name",
+                text=Path(w.tree.editable_name(w.tree.leaves[i])).stem,
+            )
+
         if not ok or not name.strip():
             return
-        project = w.project_data()
+        project = w.tree.saved.document()
+        uid = project["clip_ids"][i]
         library = w.library
 
         def saved(path):
+            w.tree.saved.link(uid, path)
             self.search.clear()
             self.refresh(path)
             w.status.setText("Saved clip • " + path.stem)
 
         w.run(
-            lambda: save_clip(library, project, i, name.strip()),
+            lambda: save_clip(library, project, i, name.strip(), replace),
             saved,
             "Saving clip and layer files…",
         )
@@ -238,4 +311,5 @@ class Browser(QWidget):
             if w.open_project(path):
                 self.refresh(path)
             return
-        w.insert([path], w.items.currentRow() + 1)
+        at, chain = w.tree.destination()
+        w.insert([path], at, chain=chain)

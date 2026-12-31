@@ -5,6 +5,7 @@ from packages import load_saved
 from composition import background
 from show_archive import matching_save, copy_show
 import tempfile
+import json
 from library import reference, DEVICE, ref_key, read_json, write_json
 from display import select_item
 from timeline import build, plan
@@ -41,6 +42,19 @@ def publication_path(library, key):
     return library.root / "Published" / (key.hex() + ".json")
 
 
+def project_sequence(library, saved):
+    return [
+        sequence_item(
+            library.local_source(row[0]),
+            row[1],
+            extra_rows(saved, i),
+            background(saved, i),
+            saved["clip_data"][i] if saved.get("clip_data") else None,
+        )
+        for i, row in enumerate(saved["items"])
+    ]
+
+
 def publish_show(
     library,
     project,
@@ -75,15 +89,7 @@ def publish_show(
     saved = load_saved(archive, library)
     if len(saved.get("items", [])) != len(items):
         raise ValueError("Could not verify saved show.")
-    sources = [
-        sequence_item(
-            library.local_source(row[0]),
-            row[1],
-            extra_rows(saved, i),
-            background(saved, i),
-        )
-        for i, row in enumerate(saved["items"])
-    ]
+    sources = project_sequence(library, saved)
     if not all(
         Path(source).is_file() for clip in sources for source, _ in layer_sources(clip)
     ):
@@ -104,7 +110,10 @@ def publish_show(
             incoming = clips[i - 1][-1] if i else 0
             span = round(duration - incoming, 6)
             timing = sources[i]
-            still = not (fi or fo or cross or incoming) and all(
+            from composition import clip_fx, layer_groups
+
+            group_motion = any(fx for _, _, fx in layer_groups(timing))
+            still = not (fi or fo or cross or incoming or clip_fx(timing) or group_motion) and all(
                 Path(path).suffix.lower() in STILLS and len(tail) <= 7
                 for path, tail in layer_sources(timing)
             )
@@ -131,6 +140,8 @@ def publish_show(
                 if original.startswith("ms52://")
                 else Path(original).stem
             )
+            if project.get("clip_data"):
+                label = project["clip_data"][i].get("clip") or label
             title = project["name"] if count == 1 else f"{i + 1:03} {label}"
             renders.append(
                 (
@@ -152,6 +163,10 @@ def publish_show(
                     False,
                     stream,
                     prepared=True,
+                    # A JPEG comment carries JSON without adding a playable entry.
+                    comment=json.dumps({"display_name": display_name}).encode()
+                    if i == 0
+                    else b"",
                     progress=lambda n: update(
                         30 + int(24 * (i + min(1, n / frames)) / count),
                         f"Encoding clip {i + 1}/{count}",
@@ -215,7 +230,11 @@ def publish_show(
         write_json(record, dict(saved, name=project["name"]))
         write_json(
             record.with_suffix(".playlist.json"),
-            {"files": listing(new), "archive": str(archive)},
+            {
+                "files": listing(new),
+                "archive": str(archive),
+                "display_name": display_name,
+            },
         )
         update(99, "Confirming playback")
         mode = 2 if count == 1 else 1

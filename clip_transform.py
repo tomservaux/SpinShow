@@ -1,7 +1,7 @@
 """Shared geometry for the Qt editor and the FFmpeg renderer."""
 
 from layer_filters import filters, FILTERS
-from motion import valid_motion, animated_corner, motions
+from motion import valid_motion, animated_corner, motions, pack
 from math import cos, sin, radians, isfinite
 from PySide6.QtGui import QTransform
 
@@ -15,12 +15,16 @@ def geometry(values):
 
 def valid_timing(times):
     if not (
-        len(times) in (4, 5, 6) or (len(times) >= 11 and (len(times) - 11) % 5 == 0)
+        len(times) in (4, 5, 6) or len(times) >= 11
     ) or not all(isinstance(x, (int, float)) and isfinite(x) for x in times):
+        return False
+    try:
+        effects = motions(times[11:])
+    except ValueError:
         return False
     scale, x, y, h, v, a = geometry(times[5:])
     return (
-        all(valid_motion(effect) for effect in motions(times[11:]))
+        all(valid_motion(effect) for effect in effects)
         and times[0] >= 0.15
         and all(0 <= x <= 3600 for x in times[:5])
         and 0.1 <= scale <= 2.5
@@ -36,12 +40,12 @@ def transform(values):
     return QTransform(c - s * v, s + c * v, c * h - s, s * h + c, x, y)
 
 
-def spatial_filter(side, size, values, fps=20, *, frame=None, skip=0, duration=1):
+def spatial_filter(side, size, values, fps=20, *, frame=None, skip=0, duration=1, pivot=(0, 0)):
     """Use a transparent border so FFmpeg never extends visible edge pixels."""
     scale, *pose = geometry(values)
     base = round(side * scale / 2) * 2
     effects = motions(values[6:])
-    motion = tuple(v for effect in effects if effect[0] not in FILTERS for v in effect)
+    motion = pack(effect for effect in effects if effect[0] not in FILTERS)
     visual = filters(effects, size, duration, fps, skip if frame is None else frame)
     if not any(pose) and not motion:
         return (
@@ -64,10 +68,10 @@ def spatial_filter(side, size, values, fps=20, *, frame=None, skip=0, duration=1
                 motion,
                 fps,
                 size,
-                cx,
-                cy,
-                round(u - m.dx(), 7),
-                round(v - m.dy(), 7),
+                cx + pivot[0] * factor,
+                cy + pivot[1] * factor,
+                round(u - m.dx() - pivot[0] * factor, 7),
+                round(v - m.dy() - pivot[1] * factor, 7),
                 duration,
             )
         else:

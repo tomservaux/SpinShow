@@ -1,7 +1,7 @@
 """Per-clip layer controls. Media is stored back to front, listed front first."""
 
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -12,11 +12,10 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QFileDialog,
-    QLabel,
 )
 from icons import Action, icon
 from graphics import Lettering
-from motion import NAMES
+from motion import NAMES, motions
 from composition import STILLS
 from uuid import uuid4
 from cutout import cutouts, CutoutPreview
@@ -28,6 +27,53 @@ DESIGN = PATH + 2
 LAYERS = PATH + 3
 BACKGROUND = PATH + 5
 LAYER_NAMES = PATH + 6
+CLIP_DATA = PATH + 8
+
+
+def effect_names(item, stack=None):
+    saved = (item.data(CLIP_DATA) or {}).get("effects", [])
+    result = []
+    for i, (_, tail, _) in enumerate(rows(item) if stack is None else stack):
+        count = len(motions(tail[7:]))
+        names = saved[i] if i < len(saved) else []
+        result.append((names + [""] * count)[:count])
+    return result
+
+
+def set_effect_names(item, names):
+    labels = item.data(CLIP_DATA) or {}
+    if any(any(layer) for layer in names):
+        labels["effects"] = names
+    else:
+        labels.pop("effects", None)
+    item.setData(CLIP_DATA, labels or None)
+
+
+# Layer indices are nonnegative. -1 targets the clip, -2 and below its groups.
+def groups(item):
+    return (item.data(CLIP_DATA) or {}).get("groups", []) if item else []
+
+
+def save_groups(item, entries):
+    labels = item.data(CLIP_DATA) or {}
+    if entries:
+        labels["groups"] = entries
+    else:
+        labels.pop("groups", None)
+    item.setData(CLIP_DATA, labels or None)
+
+
+def permute_names(item, order):
+    retained = []
+    for group in groups(item):
+        members = [i for i, old in enumerate(order) if old in group["members"]]
+        if len(members) >= 2:
+            retained.append(dict(group, members=members))
+    save_groups(item, retained)
+    names = layer_names(item)
+    effects = effect_names(item)
+    set_names(item, [names[i] for i in order])
+    set_effect_names(item, [effects[i] for i in order])
 
 
 def layer_names(item):
@@ -66,38 +112,14 @@ def display_name(index, path, design, custom):
 class LayerDelegate(QStyledItemDelegate):
     def setEditorData(self, editor, index):
         super().setEditorData(editor, index)
-        if not index.data(Qt.UserRole):
-            editor.setText(Path(index.data(Qt.ToolTipRole)).name)
-            editor.selectAll()
+        node = self.parent().itemFromIndex(index)
+        editor.setMaxLength(72)
+        editor.setText(self.parent().editable_name(node))
+        editor.selectAll()
 
-
-class LayerList(QTreeWidget):
-    def keyPressEvent(self, event):
-        if self.state() == QTreeWidget.State.EditingState:
-            return super().keyPressEvent(event)
-        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_F2, Qt.Key_Delete):
-            if not event.isAutoRepeat() and self.currentItem():
-                if event.key() == Qt.Key_Delete:
-                    self.parentWidget().remove()
-                else:
-                    self.parentWidget().activate()
-            return
-        super().keyPressEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        node = self.itemAt(event.position().toPoint())
-        if node and event.button() == Qt.LeftButton:
-            self.setCurrentItem(node)
-            self.parentWidget().activate()
-            event.accept()
-            return
-        super().mouseDoubleClickEvent(event)
-
-    def mousePressEvent(self, event):
-        if not self.itemAt(event.position().toPoint()):
-            self.setCurrentItem(None)
-            return
-        super().mousePressEvent(event)
+    def setModelData(self, editor, model, index):
+        tree = self.parent()
+        tree.commit_name(tree.itemFromIndex(index), editor.text().strip())
 
 
 class LayerPanel(QWidget):
@@ -109,22 +131,17 @@ class LayerPanel(QWidget):
         pane.setContentsMargins(0, 3, 0, 0)
         self.tabs = tabs
         self.tabs.addTab(live, "Live")
-        self.tabs.addTab(self, "Layers")
+        self.page = self.tabs.widget(0)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 3, 0, 0)
         layout.setSpacing(5)
-        self.title = QLabel()
-        self.title.setObjectName("previewTitle")
-        layout.addWidget(self.title)
-        self.list = LayerList()
+        self.list = w.tree
         self.list.setItemDelegate(LayerDelegate(self.list))
-        self.list.setHeaderHidden(True)
-        self.list.setIndentation(16)
-        self.list.setExpandsOnDoubleClick(False)
-        self.list.setTextElideMode(Qt.ElideMiddle)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.setAccessibleName("Clip layers, front to back")
-        layout.addWidget(self.list)
+        self.list.setEditTriggers(QTreeWidget.NoEditTriggers)
+        self.index = self.animation = -1
+        self.multiple = set()
+        self.clip_selected = False
+        self.anchor = -1
         bar = QHBoxLayout()
         bar.setSpacing(4)
         layout.addLayout(bar)
@@ -140,52 +157,41 @@ class LayerPanel(QWidget):
         self.up = button("Raise layer", lambda: self.reorder(1))
         self.down = button("Lower layer", lambda: self.reorder(-1))
         bar.addStretch()
+        self.select_all_button = button("Select all layers", self.select_all)
         self.all = button("Show all borders", lambda: self.select(-1))
-        self.effects = button("Clip animation", w.animate_clip)
-        self.effects.setToolTip("Add animations or effects to the selected layer")
-        self.list.currentItemChanged.connect(self.changed)
-        self.list.setEditTriggers(QTreeWidget.NoEditTriggers)
-
-        self.list.itemChanged.connect(self.renamed)
-        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self.context)
+        self.effects = button("Clip animation", w.animate_selected)
+        self.effects.setToolTip("Add animations or effects to the selected clip or layer")
         self.item = None
         self.refresh()
 
-    @property
-    def index(self):
-        node = self.list.currentItem()
-        if node is None:
-            return -1
-        return (
-            self.list.topLevelItemCount()
-            - 1
-            - self.list.indexOfTopLevelItem(node.parent() or node)
-        )
-
-    @property
-    def animation(self):
-        node = self.list.currentItem()
-        return node.parent().indexOfChild(node) if node and node.parent() else -1
-
     def activate(self, *_):
-        if self.animation >= 0:
-            self.w.animate_clip()
-        else:
-            if self.list.currentItem() and not self.w.live and not self.w.sending:
-                self.list.editItem(self.list.currentItem(), 0)
-
-    def renamed(self, node, *_):
-        if node.parent() or not self.item:
+        if self.w.live or self.w.sending:
             return
-        index = self.list.topLevelItemCount() - 1 - self.list.indexOfTopLevelItem(node)
-        name = node.text(0).strip()
-        self.rename(index, name)
-        value = self.name(index)
-        self.list.blockSignals(True)
-        node.setData(0, Qt.UserRole, layer_names(self.item)[index])
-        node.setText(0, value)
-        self.list.blockSignals(False)
+        if self.index < -1 or (self.animation >= 0 and self.index == -1):
+            self.list.fx.edit(self.w.items.currentRow(), self.animation, layer=self.index)
+        elif self.animation >= 0:
+            self.w.animate_clip()
+        elif self.index >= 0:
+            self.select(self.index)
+            node = self.list.currentItem()
+            if node and hasattr(node, "layer"):
+                self.list.editItem(node, 0)
+
+    def renamed(self, node, column):
+        if column or not hasattr(node, "layer") or node.effect >= 0 or not self.item:
+            return
+        if node.layer < -1:
+            entries = groups(self.item)
+            group = entries[-2-node.layer]
+            group["name"] = node.text(0).strip() or group["name"]
+            save_groups(self.item, entries)
+            node.setText(0, group["name"])
+            node.setData(0, Qt.UserRole, group["name"])
+            return
+        self.rename(node.layer, node.text(0))
+        with QSignalBlocker(self.list):
+            node.setData(0, Qt.UserRole, layer_names(self.item)[node.layer])
+            node.setText(0, self.name(node.layer))
 
     def name(self, index):
         path, _, design = rows(self.item)[index]
@@ -203,50 +209,88 @@ class LayerPanel(QWidget):
             set_names(self.item, names)
             self.w.schedule_save()
 
+    def populate(self, leaf, item):
+        stack = rows(item)
+        names = layer_names(item)
+        aliases = effect_names(item, stack)
+        leaf.layer_nodes = {}
+        leaf.group_nodes = {}
+        containers = {}
+        for i, group in enumerate(groups(item)):
+            for member in group["members"]:
+                containers[member] = (-2-i, group)
+        for index in reversed(range(len(stack))):
+            path, tail, design = stack[index]
+            custom = names[index]
+            parent = leaf
+            if index in containers:
+                key, group = containers[index]
+                if key not in leaf.group_nodes:
+                    parent = QTreeWidgetItem(leaf, [group["name"]])
+                    parent.setIcon(0, icon("Group layers", "#ffbd76"))
+                    parent.setFlags((parent.flags() | Qt.ItemIsEditable) & ~Qt.ItemIsDragEnabled)
+                    parent.setData(0, Qt.UserRole, group["name"])
+                    parent.setToolTip(0, "Layer group • Edit the group or expand to edit a child")
+                    parent.setText(2, f'{len(group["members"])} layers · {len(group["stack"])} FX')
+                    self.bind(parent, leaf, key, -1)
+                    leaf.group_nodes[key] = parent
+                parent = leaf.group_nodes[key]
+            entry = QTreeWidgetItem(parent, [display_name(index, path, design, custom)])
+            leaf.layer_nodes[index] = entry
+            entry.setData(0, Qt.UserRole, custom)
+            entry.setFlags((entry.flags() | Qt.ItemIsEditable) & ~Qt.ItemIsDragEnabled)
+            entry.setIcon(0, icon("Text graphic" if design else "Add media"))
+            entry.setToolTip(0, path)
+            self.bind(entry, leaf, index, -1)
+            for effect, (k, *_) in enumerate(motions(tail[7:])):
+                child = QTreeWidgetItem(
+                    entry, [aliases[index][effect] or NAMES[int(k)]]
+                )
+                child.setIcon(0, icon("Clip animation", "#72cab5"))
+                child.setToolTip(0, "Double-click to edit " + NAMES[int(k)])
+                child.setFlags(child.flags() | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
+                self.bind(child, leaf, index, effect)
+            entry.setExpanded(index not in getattr(item, "closed_layers", set()))
+        for key, group_node in leaf.group_nodes.items():
+            group_node.fx_offset = group_node.childCount()
+            for i, (alias, values) in enumerate(groups(item)[-2-key]["stack"]):
+                child = QTreeWidgetItem(group_node, [alias or NAMES[values[0]]])
+                child.setIcon(0, icon("Clip animation", "#ffbd76"))
+                child.setToolTip(0, "Group • " + NAMES[values[0]])
+                child.setFlags(child.flags() | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
+                self.bind(child, leaf, key, i)
+            group_node.setExpanded(key not in getattr(item, "closed_layers", set()))
+        leaf.setExpanded(getattr(item, "open_layers", False))
+
+    @staticmethod
+    def bind(node, leaf, index, effect):
+        node.start, node.end, node.path = leaf.start, leaf.end, leaf.path
+        node.group = False
+        node.layer, node.effect = index, effect
+
     def refresh(self, index=None):
         item = self.w.items.currentItem()
         stack = rows(item)
-        same = item is self.item
-        effect = self.animation if same and index is None else -1
-        if index is None:
-            index = self.index if same else (0 if len(stack) == 1 else -1)
-        collapsed = set()
-        if same:
-            for r in range(self.list.topLevelItemCount()):
-                node = self.list.topLevelItem(r)
-                if node.childCount() and not node.isExpanded():
-                    collapsed.add((r, node.toolTip(0)))
+        if index is not None or item is not self.item or self.index >= len(stack):
+            self.multiple.clear()
+            self.clip_selected = False
+            self.anchor = -1
+            self.index = index if index is not None else (0 if len(stack) == 1 else -1)
+            self.animation = -1
         self.item = item
-        self.list.blockSignals(True)
-        self.list.clear()
-        names = layer_names(item) if item else []
-        for r, (path, tail, design) in enumerate(reversed(stack)):
-            custom = names[-1 - r]
-            entry = QTreeWidgetItem(
-                self.list, [display_name(len(stack) - 1 - r, path, design, custom)]
-            )
-            entry.setData(0, Qt.UserRole, custom)
-            entry.setFlags(entry.flags() | Qt.ItemIsEditable)
-            entry.setIcon(0, icon("Text graphic" if design else "Add media"))
-            entry.setToolTip(0, path)
-            for k in tail[7::5]:
-                child = QTreeWidgetItem(entry, [NAMES[int(k)]])
-                child.setIcon(0, icon("Clip animation", "#72cab5"))
-                child.setToolTip(0, "Double-click to edit " + child.text(0))
-            entry.setExpanded((r, path) not in collapsed)
-        self.select(index, effect)
-        self.list.blockSignals(False)
+        if self.index < -1:
+            if -2-self.index >= len(groups(item)):
+                self.index = self.animation = -1
+                self.multiple.clear()
+            else:
+                self.multiple = set(groups(item)[-2-self.index]["members"])
         self.buttons()
 
     def buttons(self):
-        n = self.list.topLevelItemCount()
-        i = self.index
-        self.title.setText(
-            f"CLIP {self.w.items.currentRow() + 1}   /   {n} layer{'s' if n != 1 else ''}"
-            if n
-            else "Select a Preview clip"
-        )
         stack = rows(self.w.items.currentItem())
+        n = len(stack)
+        i = self.index
+        self.plus.setEnabled(bool(n))
         can_cut = (
             0 <= i < len(stack)
             and not stack[i][2]
@@ -261,77 +305,247 @@ class LayerPanel(QWidget):
         self.minus.setEnabled(branch or (n > 1 and i >= 0))
         self.up.setEnabled(effect > 0 if branch else 0 <= i < n - 1)
         self.down.setEnabled(
-            effect + 1 < self.list.currentItem().parent().childCount()
-            if branch
-            else i > 0
+            0 <= i < n and effect + 1 < len(motions(stack[i][1][7:])) if branch else i > 0
         )
-        self.all.setEnabled(i >= 0)
-        self.effects.setEnabled(i >= 0)
+        if branch and i < 0:
+            from effect_tree import entries_for
+
+            self.down.setEnabled(effect + 1 < len(entries_for(self.item, i)))
+        self.select_all_button.setEnabled(bool(n))
+        if self.multiple and not branch:
+            self.up.setEnabled(max(self.multiple) < n - 1)
+            self.down.setEnabled(min(self.multiple) > 0)
+            self.minus.setEnabled(len(self.multiple) < n)
+            self.minus.setToolTip(
+                "Remove selected layers"
+                if len(self.multiple) < n
+                else "Keep at least one layer or remove the clip"
+            )
+        self.all.setEnabled(i >= 0 or bool(self.multiple))
+        can_animate = bool(n) and (i < -1 or not self.multiple or len(self.multiple) == n)
+        self.effects.setEnabled(can_animate)
+        self.w.animate_button.setEnabled(can_animate and self.isEnabled())
         for b in (
             self.w.edit_button,
-            self.w.animate_button,
             self.w.center_button,
             self.w.reset_button,
         ):
             b.setEnabled(i >= 0 and self.isEnabled())
         for b in (
-            self.w.media_layer,
-            self.w.text_layer,
             self.w.save_clip_button,
             self.w.duplicate_button,
             self.w.delete_button,
         ):
             b.setEnabled(bool(n) and self.isEnabled())
 
-    def select(self, index, effect=-1):
-        node = (
-            self.list.topLevelItem(self.list.topLevelItemCount() - 1 - index)
-            if index >= 0
-            else None
-        )
-        if node and 0 <= effect < node.childCount():
-            node = node.child(effect)
+    def select_all(self):
+        count = len(rows(self.w.items.currentItem()))
+        if count:
+            self.select_many(set(range(count)), count - 1)
+
+    def pick(self, index, modifiers):
+        if index < 0:
+            return
+        anchor = self.anchor if self.anchor >= 0 else self.index
+        if modifiers & Qt.ShiftModifier and anchor >= 0:
+            chosen = set(range(min(index, anchor), max(index, anchor) + 1))
+        else:
+            chosen = self.multiple.copy() or (
+                {self.index} if self.index >= 0 else set()
+            )
+            chosen.symmetric_difference_update({index})
+            anchor = index
+        self.select_many(chosen, anchor)
+
+    def select_many(self, chosen, anchor):
+        row = self.w.items.currentRow()
+        if self.w.live or self.w.sending or not 0 <= row < len(self.list.leaves):
+            return
+        if row in self.w.strip.folded:
+            for group in self.list.groups:
+                if group.start <= row < group.end:
+                    group.setExpanded(True)
+        if len(chosen) < 2:
+            self.select(next(iter(chosen), -1))
+            self.anchor = anchor
+            return
+        self.clip_selected = False
+        self.multiple = set(chosen)
+        self.index = self.animation = -1
+        self.anchor = anchor
+        with QSignalBlocker(self.list):
+            self.highlight(self.list.leaves[row], expand=True)
+        self.list.selection_changed()
+        self.changed()
+
+    def select(self, index, effect=-1, *, clip=False):
+        row = self.w.items.currentRow()
+        if not 0 <= row < len(self.list.leaves):
+            return
+        leaf = self.list.leaves[row]
+        self.multiple.clear()
+        if index < -1:
+            self.multiple = set(groups(self.item)[-2-index]["members"])
+        self.clip_selected = clip or (index == -1 and effect >= 0)
+        self.anchor = index
+        self.index, self.animation = index, effect
+        with QSignalBlocker(self.list):
+            self.highlight(leaf, expand=True)
+        self.list.selection_changed()
+        self.changed()
+
+    def highlight(self, leaf, expand=False):
+        entry = leaf.layer_nodes.get(self.index) or leaf.group_nodes.get(self.index)
+        node = leaf
+        self.list.clearSelection()
+        if leaf.start in self.w.strip.folded:
+            self.list.setCurrentItem(self.w.strip.folded[leaf.start])
+            return
+        if (
+            self.index == -1
+            and self.animation >= 0
+            and self.animation < leaf.childCount() - leaf.layer_count
+        ):
+            leaf.setExpanded(True)
+            current = leaf.child(leaf.layer_count + self.animation)
+            self.list.setCurrentItem(current)
+            current.setSelected(True)
+            return
+        if self.multiple and self.index == -1:
+            leaf.setExpanded(True)
+            leaf.clip.open_layers = True
+            self.list.setCurrentItem(
+                leaf.layer_nodes[max(self.multiple)]
+            )
+            self.list.clearSelection()
+            for i in self.multiple:
+                leaf.layer_nodes[i].parent().setExpanded(True)
+                leaf.layer_nodes[i].setSelected(True)
+            return
+        if entry and (expand or leaf.isExpanded()):
+            leaf.setExpanded(True)
+            leaf.clip.open_layers = True
+            node = entry
+            entry.parent().setExpanded(True)
+            offset = getattr(entry, "fx_offset", 0)
+            if 0 <= self.animation < entry.childCount() - offset:
+                entry.setExpanded(True)
+                node = entry.child(offset + self.animation)
         self.list.setCurrentItem(node)
+        node.setSelected(True)
 
     def change_animation(self, step=0):
-        i, j = self.index, self.animation
-        stack = rows(self.w.items.currentItem())
-        if i < 0 or j < 0 or self.w.live or self.w.sending:
-            return
-        tail = stack[i][1]
-        from motion import motions
-
-        effects = motions(tail[7:])
-        if not 0 <= j + step < len(effects):
-            return
-        current = effects.pop(j)
-        if step:
-            effects.insert(j + step, current)
-        tail[7:] = [v for effect in effects for v in effect]
-        self.write(stack, i)
-        self.select(i, j + step if step else -1)
+        node = self.list.currentItem()
+        if getattr(node, "effect", -1) >= 0:
+            self.list.fx.change(node, node.effect + step if step else None)
 
     def changed(self, *_):
         self.buttons()
         w = self.w
         if w.live or w.sending:
             return
-        if w.view.source is not None and w.view.item is self.item:
+        if (
+            w.view.source is not None
+            and w.view.item is self.item
+            and len(w.view.images) == len(rows(self.item))
+        ):
             w.view.select_layer(self.index)
         elif self.item:
             w.cancel_preview()
             w.preview()
 
+    def group_selected(self):
+        w, item = self.w, self.item
+        chosen = sorted(self.multiple)
+        if w.live or w.sending or w.scrub_track or len(chosen) < 2 or item is not w.items.currentItem():
+            return
+        if any(self.multiple.intersection(g["members"]) for g in groups(item)):
+            w.status.setText("Ungroup existing groups before regrouping their layers.")
+            return
+        media = rows(item)
+        # Place nonadjacent selections at the frontmost selected layer.
+        order = [i for i in range(max(chosen)) if i not in self.multiple]
+        members = list(range(len(order), len(order) + len(chosen)))
+        order += chosen + list(range(max(chosen) + 1, len(media)))
+        if order[0] and media[0][0].startswith("ms52://"):
+            local = w.library.local_source(media[0][0])
+            if not Path(local).is_file():
+                w.status.setText("Link the original before moving the base layer.")
+                return
+            media[0][0] = local
+        w.keys.record()
+        permute_names(item, order)
+        entries = groups(item)
+        n = 1
+        while any(g["name"] == f"Group {n}" for g in entries):
+            n += 1
+        entries.append(dict(name=f"Group {n}", members=members, stack=[]))
+        save_groups(item, entries)
+        key = -1-len(entries)
+        self.write([media[i] for i in order], key)
+        self.select(key)
+        w.keys.record()
+
+    def ungroup(self):
+        if self.index >= -1 or self.w.live or self.w.sending or self.w.scrub_track:
+            return
+        entries = groups(self.item)
+        group = entries[-2-self.index]
+        if group["stack"] and QMessageBox.question(
+            self, "Ungroup layers",
+            "Remove the group’s effects and animations? Each layer keeps its own edits.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        ) != QMessageBox.Yes:
+            return
+        self.w.keys.record()
+        entries.remove(group)
+        save_groups(self.item, entries)
+        selected = set(group["members"])
+        self.write(rows(self.item), max(selected))
+        self.select_many(selected, max(selected))
+        self.w.keys.record()
+
+    def group_actions(self, menu):
+        if self.index < -1:
+            menu.addAction(icon("Clip animation"), "Add Animation/Effect",
+                           lambda: self.list.fx.edit(self.w.items.currentRow(), layer=self.index))
+            menu.addAction("Rename", self.list.menu_rename)
+            self.list.fx.paste_action(menu, self.list.currentItem())
+            menu.addAction("Duplicate group", lambda: self.w.keys.layer_key(self.list.currentItem(), Qt.Key_D))
+            menu.addAction("Ungroup layers", self.ungroup)
+        else:
+            action = menu.addAction(icon("Group layers"), "Group layers", self.group_selected)
+            action.setEnabled(not any(self.multiple.intersection(g["members"]) for g in groups(self.item)))
+
     def context(self, pos):
+        if self.multiple and self.animation < 0:
+            menu = QMenu(self)
+            self.group_actions(menu)
+            menu.addAction("Select all layers", self.select_all)
+            self.stacking_menu(menu)
+            menu.addAction("Remove selected layers…", self.remove).setEnabled(
+                self.minus.isEnabled()
+            )
+            menu.exec(self.list.viewport().mapToGlobal(pos))
+            menu.deleteLater()
+            return
         self.list.setCurrentItem(self.list.itemAt(pos))
         if self.animation >= 0:
             menu = QMenu(self)
-            menu.addAction("Edit animation", self.activate)
-            menu.addAction("Remove animation", self.remove)
+            node = self.list.currentItem()
+            menu.addAction("Rename", self.list.menu_rename)
+            menu.addAction("Edit", self.activate)
+            menu.addAction("Copy", lambda: self.list.fx.copy(node))
+            self.list.fx.paste_action(menu, node)
+            menu.addAction("Remove", self.remove)
             menu.exec(self.list.viewport().mapToGlobal(pos))
             menu.deleteLater()
             return
         self.menu(self.list.viewport().mapToGlobal(pos))
+
+    def add_motion_action(self, menu):
+        menu.addAction(icon("Clip animation"), "Add Animation/Effect",
+                       lambda: self.w.animate_clip(adding=True))
 
     def menu(self, pos=None):
         menu = QMenu(self)
@@ -339,10 +553,13 @@ class LayerPanel(QWidget):
         text = menu.addAction(icon("Text graphic"), "Add Text")
         if pos and self.index >= 0:
             menu.addSeparator()
+            menu.addAction("Select all layers", self.select_all)
             menu.addAction("Edit layer", self.w.edit_current)
-            menu.addAction("Rename layer", self.activate)
-            menu.addAction("Animate layer", self.w.animate_clip)
-            if self.list.topLevelItemCount() > 1:
+            menu.addAction("Rename", self.list.menu_rename)
+            self.list.fx.paste_action(menu, self.list.currentItem())
+            self.add_motion_action(menu)
+            self.stacking_menu(menu)
+            if len(rows(self.item)) > 1:
                 menu.addAction("Remove layer", self.remove)
         action = menu.exec(pos or self.plus.mapToGlobal(self.plus.rect().bottomLeft()))
         menu.deleteLater()
@@ -357,6 +574,7 @@ class LayerPanel(QWidget):
             return
         names = layer_names(item)
         set_names(item, (names + [""] * len(stack))[: len(stack)])
+        set_effect_names(item, effect_names(item, stack))
         path, tail, design = stack[0]
         item.setText(("↗ " if path.startswith("ms52://") else "") + Path(path).name)
         item.setToolTip(path)
@@ -365,6 +583,7 @@ class LayerPanel(QWidget):
         item.setData(DESIGN, design)
         item.setData(LAYERS, stack[1:] or None)
         self.refresh(index)
+        item.open_layers = True
         self.w.sync()
         self.buttons()
         self.w.position(round(self.w.strip.items[self.w.items.currentRow()][1] * 1000))
@@ -386,8 +605,8 @@ class LayerPanel(QWidget):
         if not files or w.live or w.sending:
             return
         for group in self.w.docks.groups:
-            if group.indexOf(self) >= 0:
-                group.setCurrentWidget(self)
+            if group.indexOf(self.page) >= 0:
+                group.setCurrentWidget(self.page)
         if not w.items.currentItem():
             w.insert(files[:1])
             if design:
@@ -485,34 +704,96 @@ class LayerPanel(QWidget):
             return self.change_animation()
         stack = rows(self.w.items.currentItem())
         i = self.index
+        if self.multiple:
+            if self.w.live or self.w.sending or len(self.multiple) >= len(stack):
+                return
+            if (
+                QMessageBox.question(
+                    self,
+                    "Remove layers",
+                    f"Remove {len(self.multiple)} selected layers from this clip? Source files will be kept.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+            keep = [j for j in range(len(stack)) if j not in self.multiple]
+            permute_names(self.item, keep)
+            self.write([stack[j] for j in keep], min(min(self.multiple), len(keep) - 1))
+            return
         if i < 0 or len(stack) < 2:
             return
+        dissolves = any(i in g["members"] and len(g["members"]) == 2 for g in groups(self.item))
+        note = " This also ungroups the remaining layer and removes any group effects." if dissolves else ""
         if (
             QMessageBox.question(
                 self,
                 "Remove layer",
-                f"Remove {self.name(i)} from this clip? The source file will be kept.",
+                f"Remove {self.name(i)} from this clip? The source file will be kept." + note,
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )
             != QMessageBox.Yes
         ):
             return
-        names = layer_names(self.item)
-        names.pop(i)
-        set_names(self.item, names)
+        permute_names(self.item, [j for j in range(len(stack)) if j != i])
         stack.pop(i)
         self.write(stack, min(i, len(stack) - 1))
 
-    def reorder(self, direction):
+    def stacking_menu(self, menu):
+        menu.addSeparator()
+        for label, direction, edge in (
+            ("Move back", -1, False),
+            ("Move to back", -1, True),
+            ("Move forward", 1, False),
+            ("Move to front", 1, True),
+        ):
+            action = menu.addAction(label)
+            action.setEnabled(bool(self.stack_order(direction, edge)))
+            action.triggered.connect(
+                lambda checked=False, d=direction, end=edge: self.reorder(d, end)
+            )
+        menu.addSeparator()
+
+    def stack_order(self, direction, edge):
+        selected = self.multiple or {self.index}
+        order = list(range(len(rows(self.item))))
+        if min(selected) < 0 or max(selected) >= len(order):
+            return []
+        if edge:
+            # Stable partition keeps both selected and untouched layers in order.
+            order.sort(key=lambda i: direction * (i in selected))
+        else:
+            if min(selected) + direction < 0 or max(selected) + direction >= len(order):
+                return []
+            for i in sorted(selected, reverse=direction > 0):
+                j = i + direction
+                order[i], order[j] = order[j], order[i]
+        # A group is a single stacking unit. Skip past neighboring groups.
+        for group in groups(self.item):
+            members = group["members"]
+            positions = sorted(order.index(i) for i in members)
+            if positions[-1] - positions[0] + 1 != len(members):
+                if selected.intersection(members):
+                    return []
+                first = positions[0] if direction > 0 else positions[-1]-len(members)+1
+                order = [i for i in order if i not in members]
+                order[first:first] = members
+        return order if order != list(range(len(order))) else []
+
+    def reorder(self, direction, edge=False):
         if self.animation >= 0:
             return self.change_animation(-direction)
-        stack = rows(self.w.items.currentItem())
-        i = self.index
-        j = i + direction
-        if i < 0 or not 0 <= j < len(stack):
+        if self.w.live or self.w.sending or self.item is not self.w.items.currentItem():
             return
-        if 0 in (i, j) and stack[0][0].startswith("ms52://"):
+        order = self.stack_order(direction, edge)
+        if not order:
+            return
+        stack = rows(self.item)
+        selected = self.multiple or {self.index}
+        moved = {j for j, i in enumerate(order) if i in selected}
+        if order[0] != 0 and stack[0][0].startswith("ms52://"):
             local = self.w.library.local_source(stack[0][0])
             if not Path(local).is_file():
                 self.w.status.setText(
@@ -520,8 +801,8 @@ class LayerPanel(QWidget):
                 )
                 return
             stack[0][0] = local
-        names = layer_names(self.item)
-        names[i], names[j] = names[j], names[i]
-        set_names(self.item, names)
-        stack[i], stack[j] = stack[j], stack[i]
-        self.write(stack, j)
+        active = self.index
+        permute_names(self.item, order)
+        self.write([stack[i] for i in order], active if active < -1 else max(moved))
+        if len(moved) > 1 and active == -1:
+            self.select_many(moved, max(moved))

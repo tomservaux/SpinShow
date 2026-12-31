@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QSlider,
 )
 from icons import Action
+from layer_filters import key_slope
 
 
 @lru_cache(maxsize=1)
@@ -31,9 +32,9 @@ def distances(image, key):
 
 def keyed(original, distance, tolerance):
     # Zero is exact. The default 12 retains the prior 42-level soft edge.
-    ramp = max(1, min(43, round(tolerance * 3.6)))
+    slope = key_slope(tolerance)
     alpha = distance.point(
-        [min(255, max(0, (d - tolerance) * round(255 / ramp))) for d in range(256)]
+        [min(255, max(0, (d - tolerance) * slope)) for d in range(256)]
     )
     result = original.copy()
     result.putalpha(ImageChops.multiply(original.getchannel("A"), alpha))
@@ -129,6 +130,21 @@ class SampleView(QLabel):
         self.picked.emit(x, y)
 
 
+def tolerance_slider():
+    slider = QSlider(Qt.Horizontal)
+    slider.setAccessibleName("Color tolerance")
+    slider.setRange(0, 255)
+    slider.setValue(12)
+    slider.setToolTip("0 removes only exact matches. Increase to include more shades.")
+    slider.setStyleSheet("""
+      QSlider::groove:horizontal {height:5px;background:#3b4b5c;border-radius:2px;}
+      QSlider::sub-page:horizontal {background:#78d8c3;border-radius:2px;}
+      QSlider::handle:horizontal {background:#a6f1df;width:14px;margin:-5px 0;border-radius:7px;}
+      QSlider::handle:horizontal:disabled {background:#657486;}
+    """)
+    return slider
+
+
 class CutoutPreview(QDialog):
     def __init__(self, parent, options):
         super().__init__(parent)
@@ -170,19 +186,7 @@ class CutoutPreview(QDialog):
         self.hex.setMinimumWidth(70)
         bar.addWidget(self.hex)
         bar.addWidget(QLabel("Tolerance"))
-        self.slider = QSlider(Qt.Horizontal)
-        self.slider.setAccessibleName("Color tolerance")
-        self.slider.setRange(0, 255)
-        self.slider.setValue(12)
-        self.slider.setToolTip(
-            "0 removes only exact matches. Increase to include more shades."
-        )
-        self.slider.setStyleSheet("""
-          QSlider::groove:horizontal {height:5px;background:#3b4b5c;border-radius:2px;}
-          QSlider::sub-page:horizontal {background:#78d8c3;border-radius:2px;}
-          QSlider::handle:horizontal {background:#a6f1df;width:14px;margin:-5px 0;border-radius:7px;}
-          QSlider::handle:horizontal:disabled {background:#657486;}
-        """)
+        self.slider = tolerance_slider()
         bar.addWidget(self.slider, 1)
         self.value = QLabel()
         self.value.setFixedWidth(34)

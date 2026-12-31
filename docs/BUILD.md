@@ -23,6 +23,20 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v
 
 The smoke check opens a temporary workspace and renders a frame from the packaged example. Linux unit tests use simulated hardware and temporary projects. They exercise the editor, rendering, archives, Wi-Fi restoration, display identity checks and publish safeguards. They do not verify a real display or Windows networking.
 
+## Verify grouped rendering
+
+Run the focused editor and render tests after changing project data or compositing.
+
+~~~bash
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v \
+  test_controls.Controls.test_layer_groups \
+  test_controls.Controls.test_motion_path_editor \
+  test_playback.PlaybackTests.test_group_composite \
+  test_playback.PlaybackTests.test_motion_path_render
+~~~
+
+The renderer applies each child’s filters and transforms, composites each group on transparency, applies its stack, then combines the remaining layers and applies the parent clip stack. Group membership is stored in each clip’s metadata as disjoint runs of back-to-front layer indices. Renaming, reordering and deleting layers must keep these indices valid. Use `motion.pack` and `motion.motions` for variable-length timing data.
+
 ## Build installers
 
 On Linux install Bash, GNU tar, gzip, coreutils and NSIS 3 with its Unicode plugins. From the repository root run the following commands.
@@ -48,7 +62,9 @@ py -3.13 -m venv .venv
 | Modules | Responsibilities |
 | --- | --- |
 | studio, docking, shortcuts, history | Workspace, editing commands and revisions |
+| preview_tree, effect_tree, merge_clips, saved_items | Show structure, effect editing, merging, title cards and individual revisions |
 | layers, handles, colors, cutout, graphics | Layer and text editing, geometry and color tools |
+| motion_dialog, path_editor | Animation stacks, clip-relative timing, waypoints and Bézier handles |
 | clip_transform, motion, layer_filters, composition | Shared transform, filter and compositing logic |
 | timeline, scrub, previews | Sequencing, rendering and playback |
 | packages, showstore, library, show_archive | Portable projects, recovery and per-device caches |

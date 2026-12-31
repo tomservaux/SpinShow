@@ -1,9 +1,10 @@
 from scrub import render_frame
 from docking import Docks
-from history import HistoryPanel
+from history import HistoryPanel, CLIP_ID
 from libraries import Browser
 from packages import write_package, load_saved, validate
-from layers import LAYER_NAMES, LayerPanel, LAYERS, rows, BACKGROUND
+from preview_tree import PreviewTree, CHAIN, branch
+from layers import CLIP_DATA, effect_names, set_effect_names, LAYER_NAMES, LayerPanel, LAYERS, rows, BACKGROUND
 from composition import extra_rows, sequence_item, sources, background
 from clear_guard import ClearGuard
 import time
@@ -16,7 +17,7 @@ from PySide6.QtGui import QImage
 from icons import Action, icon
 import json, tempfile, sys, subprocess, signal, select
 from network import CACHE, WINDOWS, ManualSession
-from preferences import Preferences, ShowSettings
+from preferences import Preferences, ShowSettings, request_name
 from shortcuts import EditorKeys
 from profiles import settings, selected, on_display
 from display import identify, clear_show
@@ -30,7 +31,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QLineEdit,
     QMenu,
-    QColorDialog,
     QWidget,
     QHBoxLayout,
     QVBoxLayout,
@@ -40,9 +40,8 @@ from PySide6.QtWidgets import (
     QListWidget,
     QFileDialog,
     QComboBox,
-    QAbstractItemView,
 )
-from timeline import Strip, build
+from timeline import Strip, build, plan
 from numeric import Seconds
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
@@ -51,6 +50,7 @@ from publication import (
     save_live_backup,
     stored_cues,
     publish_show,
+    project_sequence,
     active_publication,
 )
 from graphics import Lettering
@@ -144,6 +144,9 @@ class Studio(QWidget):
         self.selector.setAccessibleName("Active display")
         self.selector.setPlaceholderText("No display")
         self.selector.setFixedWidth(184)
+        self.selector.setContextMenuPolicy(Qt.ActionsContextMenu)
+        rename = self.selector.addAction(icon("Rename display"), "Rename display…")
+        rename.triggered.connect(self.rename_display)
         top.addWidget(self.selector)
         from updates import StartupNotice
 
@@ -159,27 +162,25 @@ class Studio(QWidget):
         self.tabs = self.docks.groups[0]
         group.addWidget(self.docks.panels[0], 3)
         preview_page = QWidget()
-        self.tabs.addTab(preview_page, "Preview")
+        self.tabs.addTab(preview_page, "Show")
         left = QVBoxLayout(preview_page)
         left.setContentsMargins(0, 3, 0, 0)
         right = QVBoxLayout()
         group.addLayout(right, 9)
         group.addWidget(self.docks.panels[1], 3)
         toolbar = QVBoxLayout()
-        toolbar.setSpacing(5)
+        toolbar.setSpacing(2)
         group.addLayout(toolbar)
 
         def divider():
             line = QFrame()
             line.setFixedHeight(1)
             line.setStyleSheet("background:#344455")
-            toolbar.addSpacing(3)
             toolbar.addWidget(line)
-            toolbar.addSpacing(3)
 
         self.edit_button = button("Edit layer", self.edit_current, toolbar)
-        self.animate_button = button("Clip animation", self.animate_clip, toolbar)
-        self.animate_button.setToolTip("Animation effects for the selected layer")
+        self.animate_button = button("Clip animation", self.animate_selected, toolbar)
+        self.animate_button.setToolTip("Add or edit animations and effects on the selected clip or layer")
         self.background_button = button(
             "Remove image background", lambda: self.layers.cutout(), toolbar
         )
@@ -190,10 +191,13 @@ class Studio(QWidget):
             "Reset transform", lambda: self.layers.reset_pose(False), toolbar
         )
         divider()
-        self.media_layer = button(
-            "Add media layer", lambda: self.layers.add_media(), toolbar
-        )
-        self.text_layer = button("Add text layer", lambda: self.layers.text(), toolbar)
+        self.media_button = button("Add media", lambda: self.insert_menu(False), toolbar)
+        self.text_button = button("Text graphic", lambda: self.insert_menu(True), toolbar)
+        self.media_button.setToolTip("Add an image or video as a new clip or layer • Ctrl+I for a clip")
+        self.text_button.setToolTip("Add text as a new clip or layer • Ctrl+T for a clip")
+        self.gif_button = button("GIFs", self.gifs, toolbar)
+        self.link_button = button("Link original", self.link_clip, toolbar)
+        self.export_button = button("Export silent MP4", self.export, toolbar)
         divider()
         self.save_clip_button = button(
             "Save clip", lambda: self.clip_library.save(), toolbar
@@ -208,45 +212,56 @@ class Studio(QWidget):
         from colors import Palette
 
         divider()
+        self.mode = QComboBox(self)
+        self.mode.hide()
+        self.mode.addItems(["Fit inside circle", "Use full width"])
+        self.frame_button = button(
+            "Fit inside circle", lambda: self.mode.setCurrentIndex(1 - self.mode.currentIndex()), toolbar
+        )
+        self.mode.currentIndexChanged.connect(self.update_framing)
+        self.update_framing()
+        self.bg_menu = button("Clear", self.background_options, toolbar)
         self.swatches = Palette(self, toolbar)
         toolbar.addStretch()
         self.settings_button = button("Settings", self.settings_dialog, toolbar)
+        for i in range(toolbar.count()):
+            widget = toolbar.itemAt(i).widget()
+            if isinstance(widget, Action):
+                widget.setFixedHeight(26)
+                toolbar.setAlignment(widget, Qt.AlignHCenter)
+        inset = (self.swatches.width() - self.top_settings.width()) // 2
+        top.setContentsMargins(0, 0, inset, 0)
         heading = row(left)
-        self.show_heading = label("YOUR SHOW", heading)
-        heading.addStretch()
+        self.show_heading = label("Untitled show", heading)
+        heading.setStretch(0, 1)
         self.clear_preview = button(
             "Clear Preview", self.request_preview_clear, heading
         )
-        self.clear_preview.setFixedSize(27, 23)
+        self.clear_preview.setFixedSize(24, 23)
         self.show_heading.setObjectName("previewTitle")
         self.show_heading.setWordWrap(False)
-        self.items = QListWidget()
-        self.items.setDragDropMode(QAbstractItemView.InternalMove)
-        left.addWidget(self.items)
-        transfers = QWidget()
-        r = QHBoxLayout(transfers)
-        r.setContentsMargins(0, 0, 0, 0)
-        r.setSpacing(4)
-        button("Add media", self.add, r)
-        button("Text graphic", self.lettering, r)
-        button("GIFs", self.gifs, r)
-        button("Export silent MP4", self.export, r)
-        r.addStretch()
-        self.mode = QComboBox()
-        self.mode.addItems(["Fit inside circle", "Use full width"])
-        self.mode.setToolTip("Framing for this show")
-        choices = row(left)
-        choices.addWidget(self.mode)
-        button("Link original", self.link_clip, choices)
-        self.pad_button = button("Padding • Clear", self.choose_padding, choices)
-        self.clear_bg = button("Clear", lambda: self.set_padding("clear"), choices)
-        self.clear_bg.setToolTip("Clear background for this clip")
-        self.inherit_bg = button(
-            "Inherit background", lambda: self.set_padding(None), choices
-        )
+        # The list model keeps a flat playback order for all renderers.
+        self.items = QListWidget(self)
+        self.items.hide()
+        self.tree = PreviewTree(self)
+        self.items.setFocusProxy(self.tree)
+        left.addWidget(self.tree)
+        for name, callback in (
+            ("Add clip", self.tree.add_clip),
+            ("Remove clip", self.tree.remove_selected),
+            ("Chain show", self.tree.choose_show),
+        ):
+            tool = button(name, callback, heading)
+            tool.setFixedSize(24, 23)
+        self.merge_button = button("Merge clips", self.tree.merge_selected, heading)
+        self.merge_button.setFixedSize(24, 23)
+        self.merge_button.setEnabled(False)
+        heading.addWidget(self.clear_preview)
+        heading.setSpacing(3)
+        self.copy_up = button("Publish", self.publish, heading)
+        self.copy_up.setObjectName("publish")
+        self.copy_up.setFixedSize(53, 30)
 
-        self.items.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.items.setTextElideMode(Qt.ElideMiddle)
         self.view = ImageView(self)
         self.view.setStyleSheet("background:#0c1119;border-radius:8px;color:#a8b9c9")
         from PySide6.QtWidgets import QSizePolicy
@@ -263,6 +278,10 @@ class Studio(QWidget):
         heading = row(pane)
         self.live_title = label("", heading)
         heading.addStretch()
+        self.load_playlist = button("Copy playlist from MS52", self.open_playlist, heading)
+        self.load_playlist.setEnabled(False)
+        self.load_playlist.setAccessibleName("Copy to Preview")
+        self.load_playlist.setFixedSize(38, 30)
         self.clear_live = button("Clear show", self.request_clear, heading)
         self.clear_live.setFixedSize(27, 23)
         self.trash = ClearGuard(self)
@@ -278,33 +297,26 @@ class Studio(QWidget):
         pane.addWidget(self.remote)
         self.entries = []
         self.connected = False
-        r = transfers.layout()
-        self.load_playlist = button("Copy playlist from MS52", self.open_playlist, r)
-        self.load_playlist.setEnabled(False)
-        self.load_playlist.setAccessibleName("Copy to Preview")
-        self.load_playlist.setFixedSize(38, 36)
-        self.copy_up = button("Publish", self.publish, r)
-        self.copy_up.setObjectName("publish")
-        self.copy_up.setFixedSize(68, 36)
-
         self.layers = LayerPanel(self, self.tabs, pane)
+        left.insertWidget(2, self.layers)
         self.history_panel = HistoryPanel(self)
         self.tabs.addTab(self.history_panel, "History")
         self.clip_library = Browser(self, True)
         self.show_library = Browser(self, False)
         self.tabs.addTab(self.clip_library, "Clip Library")
         self.tabs.addTab(self.show_library, "Show Library")
-        self.docks.setup(transfers)
+        self.docks.setup()
         self.clear_live.setEnabled(False)
         self.fanstrip = Strip(True)
         self.fanstrip.setToolTip("Live is read-only • Copy to Preview to edit")
         self.strip = Strip()
+        self.strip.tree = self.tree
+        self.strip.setToolTip("Drag along to reorder • Drag out and back onto another clip to layer • +/− expands or collapses shows")
         self.strip.resolve = self.library.local_source
-        for target in (self.strip, self.items, self.view):
-            target.setContextMenuPolicy(Qt.CustomContextMenu)
-            target.customContextMenuRequested.connect(
-                lambda pos, target=target: self.clip_menu(target, pos)
-            )
+        self.strip.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.strip.customContextMenuRequested.connect(
+            lambda pos: self.clip_menu(self.strip, pos)
+        )
         self.scrub_track = None
         self.scrub_job = None
         self.scrub_pending = None
@@ -340,6 +352,10 @@ class Studio(QWidget):
             footer = row(column)
             footer.setSpacing(5)
             if strip.remote:
+                self.live_timeline = panel
+                for tabs in self.docks.groups:
+                    tabs.currentChanged.connect(self.update_live_timeline)
+                self.update_live_timeline()
                 label("LIVE", footer).setObjectName("liveTitle")
                 self.fan_header = label("MS52", footer)
                 self.live_summary = label("Offline   •   No playlist", footer)
@@ -355,6 +371,10 @@ class Studio(QWidget):
                 self.status = label("Ready", footer)
                 self.status.setObjectName("previewStatus")
                 detail = self.status
+                self.timing_toggle = Action("Clip timing")
+                self.timing_toggle.setToolTip("Show or hide clip duration, fades, crossfade and timeline snap")
+                self.timing_toggle.setCheckable(True)
+                footer.addWidget(self.timing_toggle)
             for j in range(footer.count()):
                 widget = footer.itemAt(j).widget()
                 if isinstance(widget, QLabel):
@@ -392,7 +412,12 @@ class Studio(QWidget):
         )
         self.compiled = None
         self.timing = []
-        r = row(layout)
+        self.timing_panel = QWidget()
+        layout.addWidget(self.timing_panel)
+        self.timing_panel.hide()
+        self.timing_toggle.toggled.connect(self.timing_panel.setVisible)
+        r = QHBoxLayout(self.timing_panel)
+        r.setContentsMargins(0, 0, 0, 0)
         for title in ["Duration", "Fade in", "Fade out", "Crossfade to next"]:
             label(title, r).setWordWrap(False)
             b = Seconds()
@@ -491,6 +516,12 @@ class Studio(QWidget):
         ):
             self.connect_fan()
 
+    def update_live_timeline(self):
+        page = self.docks.pages["Live"]
+        self.live_timeline.setVisible(
+            any(tabs.currentWidget() is page for tabs in self.docks.groups)
+        )
+
     def new_show(self):
         if (
             self.items.count()
@@ -514,6 +545,18 @@ class Studio(QWidget):
         self.restore_timeline(dict(self.config, items=[]), -1)
         self.keys.reset()
 
+    def rename_display(self):
+        if not self.profile:
+            return
+        profiles = self.config["displays"].copy()
+        i = profiles.index(self.profile)
+        name = request_name(self, profiles, i)
+        if name:
+            profiles[i] = dict(profiles[i], name=name)
+            if self.save_config(dict(self.config, displays=profiles)):
+                self.populate_selector()
+                self.status.setText("Display renamed • Embedded on next Publish")
+
     def populate_selector(self):
         self.selector.blockSignals(True)
         self.selector.clear()
@@ -523,7 +566,7 @@ class Studio(QWidget):
         self.selector.blockSignals(False)
         self.selector.setEnabled(bool(self.profile) and not self.connecting)
         self.selector.setToolTip(
-            "Active display • "
+            "Right-click to rename • "
             + (self.profile["ssid"] if self.profile else "Add a display in Settings")
         )
         self.live_title.setText("LIVE   /   " + self.display_name())
@@ -576,6 +619,18 @@ class Studio(QWidget):
             QMessageBox.warning(self, "Settings", str(e))
             return False
         old = self.profile
+        for profile in data["displays"]:
+            if not profile["serial"] or profile in self.config["displays"]:
+                continue
+            cache = self.shows.parent / "Displays" / ("MS52-" + profile["serial"]) / "current.json"
+            from library import read_json
+
+            doc = read_json(cache)
+            if doc and doc.get("display_name") != profile["name"]:
+                try:
+                    write_json(cache, dict(doc, display_name=profile["name"]))
+                except OSError as e:
+                    QMessageBox.warning(self, "Display cache", str(e))
         self.config = data
         if hasattr(self, "keys") and self.keys.limit != data.get("history_size", 60):
             self.keys.resize_history(data.get("history_size", 60))
@@ -592,6 +647,11 @@ class Studio(QWidget):
             self.targets()
             self.sync()
             self.preview()
+        elif old["name"] != self.profile["name"]:
+            for label in (self.fan_header, self.device):
+                text = label.text()
+                if text.startswith(old["name"]):
+                    label.setText(self.display_name() + text[len(old["name"]):])
         return True
 
     def choose_target(self, index):
@@ -641,7 +701,7 @@ class Studio(QWidget):
             self.status.setText("Settings saved")
             if isinstance(dlg.updates.ready, bytes):
                 try:
-                    self.store.save(self.project_data(), self.items.currentRow())
+                    self.store.save(self.tree.saved.document(), self.items.currentRow())
                 except (OSError, ValueError, TypeError) as exc:
                     QMessageBox.warning(self, "Update canceled", f"Could not save the show • {exc}")
                 else:
@@ -680,7 +740,8 @@ class Studio(QWidget):
     def save_working(self):
         self.save_timer.stop()
         try:
-            self.store.save(self.project_data(), self.items.currentRow())
+            self.store.save(self.tree.saved.document(), self.items.currentRow())
+            self.tree.saved.remember_root()
         except (OSError, ValueError, TypeError) as exc:
             self.status.setText(f"Autosave failed • {exc}")
 
@@ -698,14 +759,40 @@ class Studio(QWidget):
             self.preview()
         dlg.deleteLater()
 
-    def choose_padding(self):
-        color = QColorDialog.getColor(
-            QColor("black" if self.color() == "clear" else self.color()),
-            self,
-            "Clip background",
-        )
-        if color.isValid():
-            self.set_padding(color.name())
+    def insert_menu(self, text):
+        button = self.text_button if text else self.media_button
+        menu = QMenu(self)
+        kind = "text" if text else "media"
+        clip = menu.addAction(f"Add {kind} as a new clip")
+        layer = menu.addAction(f"Add {kind} as a layer")
+        layer.setEnabled(bool(self.items.currentItem()))
+        action = menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        if action is clip:
+            self.lettering() if text else self.add()
+        elif action is layer:
+            self.layers.text() if text else self.layers.add_media()
+        menu.deleteLater()
+
+    def update_framing(self):
+        current = self.mode.currentText()
+        other = self.mode.itemText(1 - self.mode.currentIndex())
+        self.frame_button.setText(current)
+        self.frame_button.setToolTip(f"Show framing • {current} • Click for {other}")
+
+    def background_options(self):
+        item = self.items.currentItem()
+        if not item:
+            return
+        menu = QMenu(self)
+        clear = menu.addAction("Clear clip background")
+        inherit = menu.addAction("Use show background")
+        inherit.setEnabled(item.data(BACKGROUND) is not None)
+        action = menu.exec(self.bg_menu.mapToGlobal(self.bg_menu.rect().bottomLeft()))
+        if action is clear:
+            self.set_padding("clear")
+        elif action is inherit:
+            self.set_padding(None)
+        menu.deleteLater()
 
     def color(self):
         item = self.items.currentItem()
@@ -716,13 +803,12 @@ class Studio(QWidget):
         self.swatches.bg.set_color(self.color())
         item = self.items.currentItem()
         value = item.data(BACKGROUND) if item else None
-        self.pad_button.setText("Padding • " + (value or self.padding))
-        self.pad_button.setToolTip(
-            "Clip background • " + (value or "Show default (" + self.padding + ")")
+        self.bg_menu.setAccessibleName("Clip background options")
+        self.bg_menu.setToolTip(
+            "Clear or inherit clip background • " + (value or "Show default (" + self.padding + ")")
         )
-        self.pad_button.setEnabled(bool(item) and not self.sending)
-        self.clear_bg.setEnabled(self.pad_button.isEnabled())
-        self.inherit_bg.setEnabled(value is not None and self.pad_button.isEnabled())
+        self.bg_menu.setEnabled(bool(item) and not self.sending)
+        self.link_button.setEnabled(bool(item) and not self.sending)
 
     def set_padding(self, value):
         item = self.items.currentItem()
@@ -871,7 +957,7 @@ class Studio(QWidget):
             else "Offline"
         )
         self.live_summary.setText(
-            f"{state}   •   {count} clips   •   {clock_text(total)} total   •   {cached}/{count} cached"
+            f"{state}   •   {count} clip{'s' if count != 1 else ''}   •   {clock_text(total)} total   •   {cached}/{count} cached"
         )
         self.live_base = self.live_summary.text()
 
@@ -880,7 +966,7 @@ class Studio(QWidget):
         self.live_stats()
         try:
             matches = (
-                self.library.capture(items)
+                self.library.capture(items, self.display_name())
                 if self.connected
                 else self.library.matches(items)
             )
@@ -935,6 +1021,16 @@ class Studio(QWidget):
             self.items.item(i).data(LAYER_NAMES) or []
             for i in range(self.items.count())
         ]
+        chains = [branch(self.items.item(i)) for i in range(self.items.count())]
+        group_ids = {key for path in chains for key, _ in path}
+        cards = {k:v for k,v in self.tree.saved.cards.items() if not k or k in group_ids}
+        if cards:
+            data["cards"] = cards
+        if any(chains):
+            data["chains"] = chains
+        labels = [self.items.item(i).data(CLIP_DATA) or {} for i in range(self.items.count())]
+        if any(labels):
+            data["clip_data"] = labels
         if any(names):
             data["layer_names"] = names
         if any(backgrounds):
@@ -967,7 +1063,7 @@ class Studio(QWidget):
         if not self.title.text().strip():
             self.title.setText(Path(path).stem)
         try:
-            write_package(path, self.project_data(), self.library)
+            write_package(path, self.tree.saved.document(), self.library)
             if self.show_library.isVisible():
                 self.show_library.refresh(path)
             self.keys.saved_path = path
@@ -1033,10 +1129,15 @@ class Studio(QWidget):
             self.library.remember(path)
         self.restore_timeline(project, selection)
         self.keys.reset(path)
+        if restoring:
+            linked = self.tree.saved.links.get("working/" + str(self.store.folder))
+            if linked and Path(linked).suffix.lower() == ".spinshow" and Path(linked).is_file():
+                self.keys.saved_path = linked
         self.save_working()
         return True
 
     def restore_timeline(self, project, selection):
+        self.tree.saved.cards = dict(project.get("cards", {}))
         self.snap.setValue(float(project.get("snap", 0)))
         self.items.clear()
         self.mode.setCurrentIndex(int(project["fit"]))
@@ -1049,13 +1150,19 @@ class Studio(QWidget):
                 else Path(file).name
             )
             item = self.items.item(self.items.count() - 1)
+            if project.get("clip_ids"):
+                item.setData(CLIP_ID, project["clip_ids"][i])
             item.setData(Qt.UserRole, file)
             item.setData(Qt.UserRole + 1, times)
             item.setData(Qt.UserRole + 2, design)
             item.setData(LAYERS, extra_rows(project, i) or None)
+            if project.get("clip_data"):
+                item.setData(CLIP_DATA, project["clip_data"][i] or None)
             if project.get("layer_names"):
                 item.setData(LAYER_NAMES, project["layer_names"][i] or None)
             item.setData(BACKGROUND, background(project, i))
+            if project.get("chains"):
+                item.setData(CHAIN, project["chains"][i] or None)
             item.setToolTip(file)
         self.sync()
         self.items.setCurrentRow(max(0, min(selection, self.items.count() - 1)))
@@ -1184,6 +1291,7 @@ class Studio(QWidget):
                 self.insert([dlg.path])
                 item = self.items.currentItem()
             item.setData(Qt.UserRole + 2, dlg.settings())
+            self.tree.refresh()
         dlg.timer.stop()
         dlg.deleteLater()
 
@@ -1278,6 +1386,7 @@ class Studio(QWidget):
         job.start()
 
     def closeEvent(self, event):
+        self.tree.saved.stop()
         self.swatches.dropper.stop()
         self.stop_monitor()
         self.invalidate_scrub()
@@ -1324,7 +1433,7 @@ class Studio(QWidget):
         )
         self.insert(files)
 
-    def insert(self, files, at=None):
+    def insert(self, files, at=None, *, chain=None):
         if self.live or self.sending:
             return
         shows = [
@@ -1339,8 +1448,18 @@ class Studio(QWidget):
             )
             and not f.startswith("ms52://")
         ]
+        if at is not None and chain is None:
+            chain = self.tree.path_at_cut(at)
         if shows:
-            if len(files) == 1:
+            if chain is not None:
+                for file in files:
+                    prior = self.items.count()
+                    if file in shows:
+                        self.tree.chain_show(file, at, chain)
+                    else:
+                        self.insert([file], at, chain=chain)
+                    at += self.items.count() - prior
+            elif len(files) == 1:
                 self.open_project(shows[0])
             else:
                 self.status.setText("Drop one show at a time.")
@@ -1369,6 +1488,7 @@ class Studio(QWidget):
             return
         for i, f in enumerate(files):
             doc = packages.get(f)
+            source_package = f
             if doc:
                 f, timing, design = doc["items"][0]
             self.items.insertItem(
@@ -1376,12 +1496,20 @@ class Studio(QWidget):
                 "↗ " + f.split("/", 3)[-1] if f.startswith("ms52://") else Path(f).name,
             )
             item = self.items.item(at + i)
+            if chain:
+                item.setData(CHAIN, chain)
             item.setData(Qt.UserRole, f)
             item.setToolTip(f)
             item.setData(Qt.UserRole + 1, timing if doc else self.show_timing.copy())
             if doc:
+                from uuid import uuid4
+                uid = uuid4().hex
+                item.setData(CLIP_ID, uid)
+                self.tree.saved.link(uid, source_package)
                 item.setData(Qt.UserRole + 2, design)
                 item.setData(LAYERS, extra_rows(doc, 0) or None)
+                if doc.get("clip_data"):
+                    item.setData(CLIP_DATA, doc["clip_data"][0] or None)
                 if doc.get("layer_names"):
                     item.setData(LAYER_NAMES, doc["layer_names"][0] or None)
                 item.setData(BACKGROUND, doc.get("padding", "clear"))
@@ -1400,6 +1528,13 @@ class Studio(QWidget):
 
     def reorder(self, source, target):
         if self.live:
+            return
+        if any(branch(self.items.item(i)) for i in range(self.items.count())):
+            at = target + int(target > source)
+            node = self.tree.leaves[source]
+            dest = self.tree.leaves[target]
+            path = node.path if node.path == dest.path else self.tree.path_at_cut(at)
+            self.tree.move_branch(node, at, path)
             return
         self.items.model().moveRow(
             self.items.rootIndex(),
@@ -1423,7 +1558,10 @@ class Studio(QWidget):
     def clip_menu(self, target, pos):
         if self.live or self.sending or self.scrub_track:
             return
-        if target is self.items:
+        if target is self.tree:
+            index = self.tree.itemAt(pos).start
+            where = self.tree.viewport().mapToGlobal(pos)
+        elif target is self.items:
             index = self.items.indexAt(pos).row()
             where = self.items.viewport().mapToGlobal(pos)
         elif target is self.strip:
@@ -1431,6 +1569,11 @@ class Studio(QWidget):
                 return
             self.strip.previews.hide()
             index = self.strip.hit(pos.x())
+            if self.tree.merge_menu(index, target.mapToGlobal(pos)):
+                return
+            if index in self.strip.folded:
+                self.tree.group_menu(self.strip.folded[index], target.mapToGlobal(pos))
+                return
             where = target.mapToGlobal(pos)
         else:
             index = self.items.currentRow()
@@ -1444,6 +1587,15 @@ class Studio(QWidget):
             return
         self.items.setCurrentRow(index)
         menu = QMenu(self)
+        if target in (self.tree, self.strip, self.items):
+            def rename_clip():
+                node = self.tree.leaves[index]
+                self.tree.setCurrentItem(node)
+                self.tree.rename_current()
+
+            menu.addAction("Rename", lambda: QTimer.singleShot(0, self, rename_clip))
+            self.tree.fx.clip_menu(menu, index)
+        self.tree.saved.menu(menu, self.tree.leaves[index])
         add_media = menu.addAction(icon("Add media"), "Add Image or Video")
         add_text = menu.addAction(icon("Text graphic"), "Add Text")
         menu.addSeparator()
@@ -1457,8 +1609,19 @@ class Studio(QWidget):
             "Edit",
         )
         edit.setEnabled(layer >= 0)
-        menu.addSeparator()
-        save = menu.addAction(icon("Save clip"), "Save clip to library…")
+        if target is self.view and self.layers.multiple:
+            self.layers.group_actions(menu)
+        if target is self.view and not self.layers.multiple:
+            menu.addAction(icon("Clip animation"), "Add Animation/Effect",
+                           lambda: self.animate_selected(adding=True))
+        elif target is self.view and self.view.whole:
+            menu.addAction(icon("Clip animation"), "Add Animation/Effect",
+                           lambda: self.tree.fx.edit(index))
+        if target is self.view and self.layers.animation < 0 and (layer >= 0 or self.layers.multiple):
+            self.layers.stacking_menu(menu)
+        else:
+            menu.addSeparator()
+        save = menu.addAction(icon("Save clip"), "Save clip as…")
         delete = menu.addAction(icon("Remove"), "Delete clip…")
         chosen = menu.exec(where)
         menu.deleteLater()
@@ -1484,7 +1647,23 @@ class Studio(QWidget):
             else:
                 self.animate_clip(edit=True)
 
-    def animate_clip(self, edit=False):
+    def animate_selected(self, adding=False):
+        node = self.tree.currentItem()
+        if self.layers.index < -1:
+            self.tree.fx.edit(self.items.currentRow(), -1 if adding else self.layers.animation,
+                              layer=self.layers.index)
+            return
+        if self.layers.multiple and not self.view.whole:
+            return
+        if self.view.whole or self.layers.index < 0 or (node and not hasattr(node, "layer")):
+            row = self.items.currentRow()
+            if row >= 0:
+                selected = self.layers.animation if self.layers.index < 0 and not adding else -1
+                self.tree.fx.edit(row, selected)
+        else:
+            self.animate_clip(adding=adding)
+
+    def animate_clip(self, edit=False, adding=False):
         item = self.items.currentItem()
         i = self.layers.index
         if not item or self.live or self.sending or i < 0:
@@ -1497,14 +1676,21 @@ class Studio(QWidget):
         self.stop()
         timing = item.data(Qt.UserRole + 1)[:4] + stack[i][1]
         editor = MotionDialog(self, path, timing, edit=edit)
+        aliases = effect_names(item)
+        editor.aliases = aliases[i].copy()
         editor.layer_name.setText(self.layers.name(i))
-        if self.layers.animation >= 0:
-            editor.stack_list.setCurrentRow(self.layers.animation)
+        editor.display_stack(-1 if adding else max(0, self.layers.animation))
+        if adding:
+            editor.effects.setFocus()
         if editor.exec():
             self.layers.rename(i, editor.layer_name.text())
+            aliases[i] = editor.aliases
+            set_effect_names(item, aliases)
             timing = editor.result_timing()
             item.setData(Qt.UserRole + 1, timing[:4] + stack[0][1])
             stack[i][1] = timing[4:]
+            if editor.stack:
+                getattr(item, "closed_layers", set()).discard(i)
             self.layers.write(stack, i)
             self.selected()
             self.status.setText("Clip updated" if edit else "Layer animation updated")
@@ -1543,6 +1729,7 @@ class Studio(QWidget):
                 it.data(Qt.UserRole + 1),
                 it.data(LAYERS),
                 it.data(BACKGROUND),
+                it.data(CLIP_DATA),
             )
             for it in (self.items.item(i) for i in range(self.items.count()))
             if it.data(Qt.UserRole + 1)
@@ -1586,10 +1773,7 @@ class Studio(QWidget):
         self.strip.padding = self.padding
         self.strip.fit = self.mode.currentIndex() == 0
         self.strip.sync(self.sequence(), self.items.currentRow())
-        self.show_heading.setText(
-            f"PREVIEW    /    {self.items.count()} clip"
-            + ("s" if self.items.count() != 1 else "")
-        )
+        self.tree.refresh()
         if not self.strip.items:
             self.empty_preview()
         self.position(0)
@@ -1613,7 +1797,7 @@ class Studio(QWidget):
             else "Stopped"
         )
         self.counter.setText(
-            f"{mode}   •   {len(self.strip.items)} clips   •   {clock_text(elapsed)} / {clock_text(total)}   •   {clock_text(total - elapsed)} left"
+            f"{mode}   •   {len(self.strip.items)} clip{'s' if len(self.strip.items) != 1 else ''}   •   {clock_text(elapsed)} / {clock_text(total)}   •   {clock_text(total - elapsed)} left"
         )
 
     def video(self, f):
@@ -1646,15 +1830,21 @@ class Studio(QWidget):
         if self.live:
             return
         playing = self.stream is not None
-        self.seeking = True
-        self.items.setCurrentRow(index)
-        self.seeking = False
+        node = self.tree.currentItem()
+        # Keep the selected show when seeking within it during playback.
+        resume = playing or (self.scrub_track is self.strip and self.resume_after_drag)
+        if not (resume and node and node.group and node.start <= index < node.end):
+            self.seeking = True
+            self.items.setCurrentRow(index)
+            self.seeking = False
         self.position(round(t * 1000))
         if self.scrub_track is self.strip:
             self.queue_frame(t)
         elif playing:
             self.play()
         else:
+            if index not in self.strip.folded:
+                self.layers.select(-1, clip=True)
             self.preview()
 
     def queue_frame(self, t):
@@ -1718,9 +1908,19 @@ class Studio(QWidget):
         if not self.sequence():
             self.status.setText("Add media or copy Live to Preview first.")
             return
-        if self.strip.position >= self.strip.total - 0.05:
-            self.position(0)
+        target = self.preview_range()
+        if not self.paused or self.play_range != target:
+            self.position(round(self.strip.items[target[0]][1] * 1000))
         self.play()
+
+    def preview_range(self):
+        node = self.tree.currentItem()
+        if node and node.group and node.end > node.start:
+            return node.start, node.end
+        row = self.items.currentRow()
+        if 0 <= row < len(self.strip.items):
+            return row, row + 1
+        return 0, len(self.strip.items)
 
     def stop(self):
         self.paused = False
@@ -1728,13 +1928,18 @@ class Studio(QWidget):
         self.generation += 1
         self.cancel_preview()
         self.player.stop()
-        self.position(0)
+        first, end = self.preview_range()
+        self.position(round(self.strip.items[first][1] * 1000) if end and not self.live else 0)
         if self.live:
             self.stop_event.set()
             self.play_state.setText("Stopping • Returning to playlist…")
         self.play_label()
-        if not self.live and self.items.currentItem():
-            self.preview()
+        if not self.live:
+            node = self.tree.currentItem()
+            if node and node.group:
+                self.tree.saved.display(node)
+            elif self.items.currentItem():
+                self.preview()
 
     def advance(self, t, n, cue_index):
         if not self.live or self.stop_event.is_set():
@@ -1809,6 +2014,7 @@ class Studio(QWidget):
             self.snap,
             self.title,
             self.items,
+            self.tree,
             self.strip,
             self.mode,
             *self.timing,
@@ -1822,9 +2028,11 @@ class Studio(QWidget):
         self.load_playlist.setEnabled(bool(self.entries) and not locked)
         self.clip_library.setEnabled(not locked)
         self.show_library.setEnabled(not locked)
+        self.show_library.update_publish()
         self.history_panel.setEnabled(not locked)
         self.keys.refresh()
         self.layers.setEnabled(not locked)
+        self.tree.selection_changed()
         self.layers.buttons()
         if not locked:
             self.update_background()
@@ -1864,14 +2072,20 @@ class Studio(QWidget):
         items = self.sequence()
         fit = self.mode.currentIndex() == 0
         padding = self.strip.padding
-        start = self.strip.position
-        # Omit completed clips, retaining both sources during a crossfade.
-        first = next(
-            (i for i, clip in enumerate(self.strip.items) if clip[1] + clip[2] > start),
-            0,
-        )
-        relative_start = max(0, start - self.strip.items[first][1])
-        items = items[first:]
+        self.tree.saved.stop()
+        self.play_range = self.preview_range()
+        begin, limit = self.play_range
+        if begin >= limit:
+            return
+        clips = self.strip.items
+        finish = clips[limit - 1][1] + clips[limit - 1][2]
+        start = max(self.strip.position, clips[begin][1])
+        if start >= finish - 0.001:
+            start = clips[begin][1]
+        # Keep overlap inside the selection, never mix in adjacent clips.
+        first = next(i for i in range(begin, limit) if clips[i][1] + clips[i][2] > start)
+        relative_start = max(0, start - clips[first][1])
+        items = items[first:limit]
         preview_items = []
         for i, (path, *timing) in enumerate(items):
             path = self.library.local_source(path)
@@ -1916,7 +2130,7 @@ class Studio(QWidget):
             self.show_image(
                 QImage(pixels, 672, 672, 672 * 3, QImage.Format_RGB888).copy()
             )
-            self.position(round(start * 1000) + (count - 1) * 50)
+            self.position(min(round(finish * 1000), round(start * 1000) + (count - 1) * 50))
             self.status.setText("Playing preview")
 
         def finished(code):
@@ -1933,7 +2147,7 @@ class Studio(QWidget):
                         "Preview failed • " + (detail[-120:] or proc.errorString())
                     )
                 else:
-                    self.position(round(self.strip.total * 1000))
+                    self.position(round(finish * 1000))
                     self.status.setText("Preview finished")
                 self.play_label()
             proc.deleteLater()
@@ -1952,7 +2166,7 @@ class Studio(QWidget):
         self.publish_bar.setToolTip(f"{stage} • {percent}%")
         self.device.setText(f"{percent}%   •   {stage}   •   {self.display_name()}")
 
-    def publish(self):
+    def publish(self, path=None):
         if (
             self.online_job
             or self.live
@@ -1963,12 +2177,29 @@ class Studio(QWidget):
         ):
             self.status.setText("Connect and wait for the MS52 to finish first.")
             return
-        if not self.sequence() or self.strip.total > 600:
+        project = None
+        if path:
+            from zipfile import BadZipFile
+
+            try:
+                project = load_saved(path, self.library)
+                validate(project)
+                project["name"] = str(project.get("name") or Path(path).stem)
+                sequence = project_sequence(self.library, project)
+            except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile) as exc:
+                self.status.setText(f"Cannot publish saved show • {exc}")
+                return
+        else:
+            sequence = self.sequence()
+        if not sequence or plan(sequence)[1] > 600:
             self.status.setText("Choose a nonempty show of up to ten minutes.")
             return
         self.publish_timeout.stop()
         self.publish_bar.hide()
-        self.online(playlist, self.review_publish, "Checking the current live show…")
+        self.online(
+            playlist, lambda result: self.review_publish(result, project),
+            "Checking the current live show…",
+        )
 
     def request_preview_clear(self):
         if self.sending or self.live or not self.items.count() or self.scrub_track:
@@ -2049,7 +2280,7 @@ class Studio(QWidget):
             clearing=True,
         )
 
-    def confirm_removal(self, entries, note, publish_name=None, duration=None):
+    def confirm_removal(self, entries, note, publish_name=None, duration=None, count=None):
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle("Replace live show" if publish_name else "Clear show")
@@ -2059,7 +2290,7 @@ class Studio(QWidget):
         )
         detail = "This cannot be undone. Files on this PC will be kept."
         if publish_name:
-            detail += f"\n\nSpinShow will save any unsaved shows locally and prepare {self.items.count()} separate files for “{publish_name}” ({duration:g} s). It will then clear the display and upload the clips in order. A failed transfer could leave an empty or partial playlist."
+            detail += f"\n\nSpinShow will save any unsaved shows locally and prepare all {count} clips in the entire show “{publish_name}” ({duration:g} s). It will then clear the display and upload the clips in order. A failed transfer could leave an empty or partial playlist."
         box.setInformativeText(detail + note)
         box.setDetailedText(
             "\n".join(
@@ -2120,14 +2351,14 @@ class Studio(QWidget):
             note += f"\n{missing_count} files have no local media. Saving the playlist alone cannot restore these files."
         return note
 
-    def review_publish(self, result):
+    def review_publish(self, result, library_project=None):
         entries, state = result
         self.found(result)
-        items = [
-            (self.library.local_source(path), *times)
-            for path, *times in self.sequence()
-        ]
-        if not items or self.strip.total > 600:
+        # Selection limits local playback only. Publish always reads the full document.
+        project = library_project if library_project is not None else self.project_data()
+        items = project_sequence(self.library, project)
+        duration = plan(items)[1]
+        if not items or duration > 600:
             self.status.setText("Choose a nonempty show of up to ten minutes.")
             return
         missing = [
@@ -2159,20 +2390,20 @@ class Studio(QWidget):
                 note = f"\n\nLive already saved as {saved.name}."
             if missing_count:
                 note += f"\n\n{missing_count} Live clips have no local media. Only their references can be saved. Removing them will delete the fan’s copies."
-        name = self.title.text().strip() or "My show"
+        name = project["name"].strip() or "My show"
         name = name.encode()[:86].decode(errors="ignore").strip()
         if entries:
-            if not self.confirm_removal(entries, note, name, self.strip.total):
+            if not self.confirm_removal(entries, note, name, duration, len(items)):
                 return
         else:
             box = QMessageBox(self)
             box.setWindowTitle("Publish to " + self.display_name())
             box.setTextFormat(Qt.PlainText)
             box.setText(
-                f"Publish “{name}” to {self.display_name()} ({self.profile['serial']}) and make it the live loop?"
+                f"Publish the entire show “{name}” to {self.display_name()} ({self.profile['serial']}) and make it the live loop?"
             )
             box.setInformativeText(
-                f"Save the show locally if needed and upload {len(items)} separate files ({self.strip.total:g} s) in timeline order."
+                f"Save the show locally if needed and upload {len(items)} separate files ({duration:g} s) in timeline order."
             )
             approve = box.addButton("Publish", QMessageBox.AcceptRole)
             cancel = box.addButton(QMessageBox.Cancel)
@@ -2183,10 +2414,10 @@ class Studio(QWidget):
             box.deleteLater()
             if not accepted:
                 return
-        project = self.project_data()
         project["name"] = name
         entries = self.entries.copy()
-        self.save_working()
+        if library_project is None:
+            self.save_working()
         self.cancel_preview()
         self.sending = True
         self.lock_editing(True)
@@ -2222,6 +2453,7 @@ class Studio(QWidget):
             or (self.compiled and getattr(self, "seeking", False))
         ):
             return
+        whole = self.view.whole and self.view.item is self.items.currentItem()
         self.view.clear_handles()
         item = self.items.currentItem()
         if not item:
@@ -2243,13 +2475,27 @@ class Studio(QWidget):
         side = self.view.base_size()
         duration = item.data(Qt.UserRole + 1)[0]
         self.view.setText("Loading…")
-        self.run(
-            lambda: [
+        data = item.data(CLIP_DATA) or {}
+        timing = item.data(Qt.UserRole + 1)
+        color = self.color()
+
+        def load_images():
+            images = [
                 read_image(file, tail[0] if tail else 0, tail[7:], side, duration)
                 for file, tail, _ in selected_rows
-            ],
+            ]
+            composite = None
+            if data.get("stack") or any(g["stack"] for g in data.get("groups", [])):
+                from scrub import decode
+                clip = sequence_item(path, timing, selected_rows[1:], color, data)
+                composite = decode(path, Path(path).stat().st_mtime_ns, side, color,
+                                   clip[6:], 0, clip[5], duration)
+            return images, composite
+
+        self.run(
+            load_images,
             lambda image: (
-                self.view.edit(image, item)
+                self.view.edit(image[0], item, image[1], whole)
                 if generation == self.generation
                 and not self.live
                 and item is self.items.currentItem()

@@ -7,7 +7,7 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from display import Display, packet, remove_entries
 
 
-def prepare(source, seconds, fit, output, prepared=False, progress=None):
+def prepare(source, seconds, fit, output, prepared=False, progress=None, comment=b""):
     still = Path(source).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp")
     side = 450 if fit else 638
     vf = (
@@ -55,7 +55,10 @@ def prepare(source, seconds, fit, output, prepared=False, progress=None):
                 im.paste(rgba, mask=rgba.getchannel("A"))
                 bright = max(bright, round(ImageStat.Stat(im.convert("L")).mean[0]))
                 jpeg = io.BytesIO()
-                im.save(jpeg, "JPEG", quality=88, subsampling=2)
+                im.save(
+                    jpeg, "JPEG", quality=88, subsampling=2,
+                    comment=comment if count == 0 else b"",
+                )
                 length = jpeg.tell()
                 idx.extend(struct.pack("<II", 512 + output.tell(), length))
                 output.write(jpeg.getbuffer())
