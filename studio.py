@@ -2574,7 +2574,10 @@ if __name__ == "__main__":
 
         logging.basicConfig()
         logging.getLogger("spinshow.clock").setLevel(logging.DEBUG)
+    from PySide6.QtGui import QIcon
+
     app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("spinshow.svg"))))
     app.setApplicationDisplayName("SpinShow")
     app.setDesktopFileName("spinshow")
     w = Studio()
