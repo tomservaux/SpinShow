@@ -945,7 +945,10 @@ class Controls(unittest.TestCase):
                 w.update_notice.setVisible(visible)
                 wait()
                 for tool in (w.edit_button, w.swatches.eye, w.swatches, w.settings_button):
-                    self.assertEqual(w.top_settings.geometry().center().x(), tool.geometry().center().x())
+                    self.assertEqual(
+                        w.top_settings.mapTo(w, w.top_settings.rect().center()).x(),
+                        tool.mapTo(w, tool.rect().center()).x(),
+                    )
 
     def test_display_rename(self):
         from library import read_json

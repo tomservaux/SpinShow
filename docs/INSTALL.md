@@ -4,11 +4,11 @@
 
 Use the [latest GitHub release](https://github.com/tomservaux/SpinShow/releases/latest). Download the installer for your platform and **SHA256SUMS**. Finish setup while connected to the internet. Many fans provide Wi-Fi without internet access.
 
-## Upgrading to 0.1.4
+## Upgrading to 0.1.5
 
-Save open work before updating. Keep a backup of any shows you also use on an older installation. Version 0.1.4 reads earlier projects, but older versions may reject or omit nested groups, new Zoom settings or timed visual effects. Keep original media alongside working copies. A portable **.spinshow** save includes available source files.
+Save open work before updating. Keep a backup of any shows you also use on an older installation. Version 0.1.5 reads earlier projects, but older versions may reject or omit nested groups, new Zoom settings or timed visual effects. Keep original media alongside working copies. A portable **.spinshow** save includes available source files.
 
-After installing, open **Settings → Updates** to verify the version. For an offline check, open the bundled Ember example, select both layers, and press **Ctrl+G**. The Show tree should display one group with two editable children. Right-click the group, choose **Add Animation/Effect**, then **Opacity** and **Fade In/Out**. Verify that **Fade in** and **Fade out** are separate fields. Close the demo without publishing to keep the display unchanged.
+After installing, open **Help → About SpinShow** and verify that it says **0.1.5**. To test the layout offline, right-click **History**, choose **Dock right** and drag the divider beside the preview. Use **View → Reset Panel Sizes** to return to the default widths and timeline height. Existing tab layouts gain default sizes on first use. **Edit → Settings → History** sets the autosave interval, initially five minutes. [Restore an autosave](GUIDE.md#show-folders-and-recovery) from the History tab.
 
 ## Linux
 
@@ -79,7 +79,7 @@ The installer targets 64-bit Python. Display switching and restoration are manua
 
 ## Updates
 
-Open **Settings → Updates** and click the circular arrows beside **Check for updates**. Enable **Check for updates when SpinShow starts** and save with the check mark to run one background check per launch. This option defaults to off. An available update appears beside the Settings gear. Click the notice to review release notes. Offline launches skip the check and connection failures stay silent. Downloads and installation still require confirmation. You need internet access, so use Ethernet or switch away from the display network if necessary.
+Choose **Help → Check for Updates** to start a check, or open **Settings → Updates** and click the circular arrows beside **Check for updates**. Enable **Check for updates when SpinShow starts** and save with the check mark to run one background check per launch. This option defaults to off. An available update appears beside the Settings gear. Click the notice to review release notes. Offline launches skip the check and connection failures stay silent. Downloads and installation still require confirmation. You need internet access, so use Ethernet or switch away from the display network if necessary.
 
 1. Review the installed version, new version, download size and release notes.
 2. Click the download icon beside **Install update** and confirm. Canceling Settings during the download leaves the current installation in place.

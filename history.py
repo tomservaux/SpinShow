@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from uuid import uuid4
 from pathlib import Path
+from datetime import datetime
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListWidget
 from icons import Action
@@ -189,6 +190,42 @@ class HistoryPanel(QWidget):
             )
             layout.addWidget(listing, 1)
             self.sections.append((title, listing, *buttons))
+
+        bar = QHBoxLayout()
+        layout.addLayout(bar)
+        self.saved_title = QLabel("AUTOSAVES")
+        self.saved_title.setObjectName("previewTitle")
+        bar.addWidget(self.saved_title)
+        bar.addStretch()
+        self.restore_button = Action("Undo show")
+        self.restore_button.setAccessibleName("Restore autosave")
+        self.restore_button.setToolTip("Restore the selected timeline autosave")
+        self.restore_button.setFixedSize(28, 24)
+        self.restore_button.setEnabled(False)
+        bar.addWidget(self.restore_button)
+        self.autosaves = QListWidget()
+        self.autosaves.setAccessibleName("Timeline autosaves")
+        self.autosaves.setToolTip("Double-click or press Enter to restore a timeline")
+        self.autosaves.currentRowChanged.connect(lambda row: self.restore_button.setEnabled(row >= 0))
+        self.autosaves.itemActivated.connect(self.restore_saved)
+        self.restore_button.clicked.connect(lambda: self.restore_saved(self.autosaves.currentItem()))
+        layout.addWidget(self.autosaves, 1)
+
+    def list_saved(self, paths):
+        self.autosaves.clear()
+        self.saved_title.setText(f"AUTOSAVES   /   {len(paths)}")
+        for path in paths:
+            stamp = datetime.fromtimestamp(int(path.stem[9:]) / 1e9)
+            self.autosaves.addItem(stamp.strftime("%Y-%m-%d   %H:%M:%S"))
+            item = self.autosaves.item(self.autosaves.count() - 1)
+            item.setData(Qt.UserRole, str(path))
+            item.setToolTip("Restore timeline from " + stamp.strftime("%c"))
+
+    def restore_saved(self, item):
+        w = self.w
+        if item is None or w.live or w.sending or w.scrub_track or w.strip.action or w.view.drag:
+            return
+        w.open_project(item.data(Qt.UserRole), autosave=True)
 
     def update_history(self, keys):
         current = keys.current

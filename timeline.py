@@ -56,7 +56,7 @@ class Strip(QWidget):
 
     def __init__(self, remote=False):
         super().__init__()
-        self.setFixedHeight(56)
+        self.setMinimumHeight(56)
         self.remote = remote
         self.merge_target = None
         self.folded = {}
@@ -220,6 +220,8 @@ class Strip(QWidget):
         font = p.font()
         font.setPixelSize(11)
         p.setFont(font)
+        extra = max(0, self.height() - 56)
+        mid = extra // 2
         b = self.bounds()
         for i, (path, start, dur, fi, fo, x) in enumerate(self.items):
             group = self.folded.get(i)
@@ -270,7 +272,7 @@ class Strip(QWidget):
                 p.setPen(
                     QPen(QColor("#ffffff") if active else tint, 2 if active else 1)
                 )
-            p.drawRoundedRect(QRectF(l + 1, 14, w - 3, 41), 5, 5)
+            p.drawRoundedRect(QRectF(l + 1, 14, w - 3, 41 + extra), 5, 5)
             p.setPen(Qt.white)
             title = (
                 path
@@ -299,8 +301,8 @@ class Strip(QWidget):
             room = int(w) - 2 * pad - 1
             pic = self.previews.get(i)
             if pic:
-                size = 28 if w < 145 else 38
-                p.drawPixmap(int(l + pad), int(34 - size / 2), size, size, pic)
+                size = min((28 if w < 145 else 38) + extra, max(28, int(w * .4)))
+                p.drawPixmap(int(l + pad), int(34 + mid - size / 2), size, size, pic)
                 room -= size + 3
                 pad += size + 3
             first = title
@@ -317,19 +319,19 @@ class Strip(QWidget):
                 first = title[:k]
                 second = fm.elidedText(title[k:].strip(), Qt.ElideMiddle, room)
             p.drawText(
-                QRectF(l + pad, 14 if second else 19, room, 14), Qt.AlignLeft, first
+                QRectF(l + pad, mid + (14 if second else 19), room, 14), Qt.AlignLeft, first
             )
             if second:
-                p.drawText(QRectF(l + pad, 26, room, 14), Qt.AlignLeft, second)
+                p.drawText(QRectF(l + pad, 26 + mid, room, 14), Qt.AlignLeft, second)
             p.setPen(QColor("#c2f5e8"))
             p.drawText(
-                QRectF(l + pad, 39, room, 14),
+                QRectF(l + pad, 39 + mid, room, 14),
                 Qt.AlignLeft,
                 f"{dur:g}s" + (f" ⇄ {x:g}s" if x and w > 108 else ""),
             )
             if not self.remote and not group:
-                p.fillRect(QRectF(l + 3, 26, 2, 15), QColor("#bed4de"))
-                p.fillRect(QRectF(b[i + 1] - 7, 26, 2, 15), QColor("#bed4de"))
+                p.fillRect(QRectF(l + 3, 26 + mid, 2, 15), QColor("#bed4de"))
+                p.fillRect(QRectF(b[i + 1] - 7, 26 + mid, 2, 15), QColor("#bed4de"))
             if i in self.numbers:
                 num = str(self.numbers[i])
                 width = max(18, p.fontMetrics().horizontalAdvance(num) + 8)
@@ -342,9 +344,9 @@ class Strip(QWidget):
             x = self.playhead_x()
             color = QColor("#ffb76e" if self.remote else "#65ffde")
             p.setPen(QPen(QColor(5, 12, 20, 200), 5))
-            p.drawLine(x, 9, x, 55)
+            p.drawLine(x, 9, x, self.height() - 1)
             p.setPen(QPen(color, 2))
-            p.drawLine(x, 8, x, 55)
+            p.drawLine(x, 8, x, self.height() - 1)
             p.setBrush(color)
             p.setPen(QPen(QColor("#101924"), 1))
             p.drawPolygon(
@@ -360,7 +362,7 @@ class Strip(QWidget):
             )
         if self.merge_target is not None and self.merge_target < len(self.items):
             i = self.merge_target
-            box = QRectF(b[i] + 2, 15, b[i + 1] - b[i] - 5, 39)
+            box = QRectF(b[i] + 2, 15, b[i + 1] - b[i] - 5, 39 + extra)
             p.setBrush(QColor(9, 32, 35, 225))
             p.setPen(QPen(QColor("#80ffea"), 2))
             p.drawRoundedRect(box, 5, 5)
@@ -368,7 +370,7 @@ class Strip(QWidget):
         if self.marker is not None:
             at = int(b[min(self.marker, len(self.items))])
             p.setPen(QPen(QColor("#80ffea"), 4))
-            p.drawLine(at, 0, at, 55)
+            p.drawLine(at, 0, at, self.height() - 1)
         p.end()
 
     def on_playhead(self, event):

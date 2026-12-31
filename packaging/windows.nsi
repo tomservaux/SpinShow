@@ -1,5 +1,12 @@
 Unicode True
-Name "SpinShow (experimental)"
+!searchparse /file "..\updates.py" 'VERSION = "' APPVERSION '"'
+Name "SpinShow ${APPVERSION} (experimental)"
+VIProductVersion "${APPVERSION}.0"
+VIAddVersionKey "ProductName" "SpinShow"
+VIAddVersionKey "ProductVersion" "${APPVERSION}"
+VIAddVersionKey "FileVersion" "${APPVERSION}"
+VIAddVersionKey "FileDescription" "SpinShow experimental Windows installer"
+VIAddVersionKey "LegalCopyright" "Copyright 2026 Creatorpult Games"
 OutFile "..\dist\SpinShow-Windows-x64-experimental.exe"
 InstallDir "$LOCALAPPDATA\Programs\SpinShow"
 Icon "..\spinshow.ico"
@@ -59,6 +66,7 @@ Section "SpinShow"
   CreateShortcut "$SMPROGRAMS\SpinShow\SpinShow.lnk" "$INSTDIR\venv\Scripts\pythonw.exe" '-X utf8 "$INSTDIR\studio.py"' "$INSTDIR\spinshow.ico" 0
   CreateShortcut "$SMPROGRAMS\SpinShow\Ember example.lnk" "$INSTDIR\examples"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpinShow" "DisplayName" "SpinShow (experimental)"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpinShow" "DisplayVersion" "${APPVERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SpinShow" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   Goto done
   failed:
@@ -76,7 +84,11 @@ Section "Uninstall"
   Delete "$INSTDIR\examples\Ember.spinclip"
   RMDir "$INSTDIR\examples"
   Delete "$INSTDIR\docs\*.md"
+  Delete "$INSTDIR\docs\fade.png"
+  Delete "$INSTDIR\docs\layer-group.png"
+  Delete "$INSTDIR\docs\motion-path.png"
   Delete "$INSTDIR\docs\workspace.png"
+  Delete "$INSTDIR\docs\zoom.png"
   Delete "$INSTDIR\docs\ember.gif"
   RMDir "$INSTDIR\docs"
   Delete "$INSTDIR\*.py"

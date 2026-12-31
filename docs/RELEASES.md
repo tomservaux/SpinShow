@@ -1,3 +1,22 @@
+# SpinShow 0.1.5
+
+[Download this release](https://github.com/tomservaux/SpinShow/releases/tag/v0.1.5) · [Setup](INSTALL.md) · [User guide](GUIDE.md)
+
+## Timeline recovery
+
+SpinShow autosaves changes every five minutes by default. Set the interval in **Edit → Settings → History**. Open **View → History** and double-click a dated autosave to restore it. Confirm the restore, then use **Ctrl+Z** if you change your mind. The History size setting controls how many versions each show keeps. [Recovery instructions](GUIDE.md#show-folders-and-recovery)
+
+## Resizable workspace and desktop menus
+
+- [Resize the workspace](GUIDE.md#resize-the-workspace) by dragging the dividers on either side of the preview and above the timeline. The preview adjusts as you drag. Taller tracks give thumbnails more room.
+- SpinShow remembers panel sizes alongside the docked tabs. Double-click a divider to reset it. **View → Reset Panel Sizes** keeps your tabs where they are.
+- [File, Edit, View, Playback and Help](GUIDE.md#desktop-menus) provide access to show files, editing commands, docked tabs, playback, documentation and updates.
+- **Help → About SpinShow** includes © 2026 Creatorpult Games, the full GPL-3.0-only license, a GitHub link and an update check. Installation still requires confirmation.
+
+The Linux installer now reports the installed version. Windows Setup and the installed app listing show the build version. Windows support remains experimental.
+
+Try opening **Ember.spinclip**, docking **History** on the right and enlarging the timeline. Layout changes stay on this computer and do not affect published shows.
+
 # SpinShow 0.1.4
 
 [Download this release](https://github.com/tomservaux/SpinShow/releases/tag/v0.1.4) · [Setup](INSTALL.md) · [User guide](GUIDE.md)

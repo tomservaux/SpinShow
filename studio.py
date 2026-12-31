@@ -158,18 +158,29 @@ class Studio(QWidget):
         self.top_settings = button("Settings", self.settings_dialog, top)
         self.top_settings.setToolTip("Settings • Displays and defaults • Ctrl+,")
         self.selector.activated.connect(self.choose_target)
-        group = row(layout)
-        group.setSpacing(10)
         self.docks = Docks(self)
+        layout.addWidget(self.docks.vertical, 1)
+        upper = QWidget()
+        group = QHBoxLayout(upper)
+        group.setContentsMargins(0, 0, 0, 0)
+        group.setSpacing(10)
+        self.docks.vertical.addWidget(upper)
+        self.docks.vertical.addWidget(self.docks.tracks)
+        self.docks.vertical.setStretchFactor(0, 1)
+        split = self.docks.horizontal
+        group.addWidget(split, 1)
         self.tabs = self.docks.groups[0]
-        group.addWidget(self.docks.panels[0], 3)
+        split.addWidget(self.docks.panels[0])
         preview_page = QWidget()
         self.tabs.addTab(preview_page, "Show")
         left = QVBoxLayout(preview_page)
         left.setContentsMargins(0, 3, 0, 0)
-        right = QVBoxLayout()
-        group.addLayout(right, 9)
-        group.addWidget(self.docks.panels[1], 3)
+        center = QWidget()
+        right = QVBoxLayout(center)
+        right.setContentsMargins(0, 0, 0, 0)
+        split.addWidget(center)
+        split.addWidget(self.docks.panels[1])
+        split.setStretchFactor(1, 1)
         toolbar = QVBoxLayout()
         toolbar.setSpacing(2)
         group.addLayout(toolbar)
@@ -332,7 +343,7 @@ class Studio(QWidget):
         for strip in [self.fanstrip, self.strip]:
             panel = QFrame()
             panel.setObjectName("livePanel" if strip.remote else "previewPanel")
-            layout.addWidget(panel)
+            self.docks.rows.addWidget(panel, 1)
             column = QVBoxLayout(panel)
             column.setContentsMargins(6, 1, 5, 2)
             column.setSpacing(0)
@@ -342,14 +353,14 @@ class Studio(QWidget):
             area.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
             area.setFrameShape(QScrollArea.NoFrame)
 
-            def compact_track(_, maximum, panel=panel, area=area, strip=strip):
-                height = strip.height() + (11 if maximum > 0 else 0)
-                area.setFixedHeight(height)
-                panel.setFixedHeight(height + (26 if strip.remote else 30))
+            def compact_track(_, maximum, area=area):
+                minimum = 56 + (area.horizontalScrollBar().sizeHint().height() if maximum else 0)
+                area.setMinimumHeight(minimum)
+                QTimer.singleShot(0, self, self.docks.fit_tracks)
 
             area.horizontalScrollBar().rangeChanged.connect(compact_track)
             compact_track(0, 0)
-            column.addWidget(area)
+            column.addWidget(area, 1)
             strip.scroll = area
             footer = row(column)
             footer.setSpacing(5)
@@ -494,13 +505,17 @@ class Studio(QWidget):
         self.store = ShowStore(self.shows)
         self.save_timer = QTimer(self)
         self.save_timer.setSingleShot(True)
-        self.save_timer.setInterval(750)
+        self.save_timer.setInterval(self.config.get("autosave_minutes", 5) * 60000)
         self.save_timer.timeout.connect(self.save_working)
         self.title.textChanged.connect(self.schedule_save)
         self.snap.valueChanged.connect(self.schedule_save)
         self.items.currentRowChanged.connect(self.schedule_save)
         self.items.model().dataChanged.connect(self.schedule_save)
+        from app_menus import Menus
+
         self.keys = EditorKeys(self)
+        self.menus = Menus(self)
+        layout.setMenuBar(self.menus)
         previous = self.store.last()
         if previous:
             self.open_project(previous, restoring=True)
@@ -519,6 +534,7 @@ class Studio(QWidget):
             self.connect_fan()
 
     def update_live_timeline(self):
+        QTimer.singleShot(0, self, self.docks.fit_tracks)
         page = self.docks.pages["Live"]
         self.live_timeline.setVisible(
             any(tabs.currentWidget() is page for tabs in self.docks.groups)
@@ -539,6 +555,7 @@ class Studio(QWidget):
             return
         self.save_working()
         self.store = ShowStore(self.shows)
+        self.history_panel.list_saved([])
         self.title.clear()
         self.defaults()
         self.items.setFocus()
@@ -634,6 +651,9 @@ class Studio(QWidget):
                 except OSError as e:
                     QMessageBox.warning(self, "Display cache", str(e))
         self.config = data
+        interval = data.get("autosave_minutes", 5) * 60000
+        if hasattr(self, "save_timer") and self.save_timer.interval() != interval:
+            self.save_timer.setInterval(interval)
         if hasattr(self, "keys") and self.keys.limit != data.get("history_size", 60):
             self.keys.resize_history(data.get("history_size", 60))
         self.profile = selected(data)
@@ -684,7 +704,7 @@ class Studio(QWidget):
         if self.save_config(dict(self.config, active=uid)):
             self.connect_fan()
 
-    def settings_dialog(self, *, review=False):
+    def settings_dialog(self, *, review=False, check=False):
         if self.target_busy():
             self.status.setText("Wait for the current operation to finish.")
             return
@@ -692,8 +712,10 @@ class Studio(QWidget):
         dlg = Preferences(self, self.config, bool(locked))
         if self.update_notice.release:
             dlg.updates.show_release(self.update_notice.release)
-        if review:
+        if review or check:
             dlg.tabs.setCurrentWidget(dlg.updates)
+        if check:
+            dlg.updates.start_check()
         if dlg.exec() and self.save_config(dlg.data):
             if not self.config.get("startup_updates"):
                 self.update_notice.clear_notice()
@@ -736,7 +758,8 @@ class Studio(QWidget):
         self.toggle_network()
 
     def schedule_save(self, *_):
-        if hasattr(self, "save_timer") and not self.closing:
+        # Continued edits must not postpone a pending autosave.
+        if hasattr(self, "save_timer") and not self.closing and not self.save_timer.isActive():
             self.save_timer.start()
 
     def save_working(self):
@@ -744,8 +767,11 @@ class Studio(QWidget):
         try:
             self.store.save(self.tree.saved.document(), self.items.currentRow())
             self.tree.saved.remember_root()
+            self.history_panel.list_saved(self.store.checkpoint(self.config.get("history_size", 60)))
+            return True
         except (OSError, ValueError, TypeError) as exc:
             self.status.setText(f"Autosave failed • {exc}")
+            self.schedule_save()
 
     def show_settings(self):
         if self.live or self.sending:
@@ -1078,7 +1104,7 @@ class Studio(QWidget):
             return
         self.status.setText("Saved portable show • " + path)
 
-    def open_project(self, path=None, restoring=False):
+    def open_project(self, path=None, restoring=False, *, autosave=False):
         if not path:
             path, _ = QFileDialog.getOpenFileName(
                 self,
@@ -1115,8 +1141,22 @@ class Studio(QWidget):
         except Exception as ex:
             self.status.setText(str(ex))
             return
+        if autosave:
+            if QMessageBox.question(
+                self, "Restore autosave", "Replace the preview timeline with this autosave? You can undo this change.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
+            self.stop()
+            self.keys.record()
+            if not self.save_working():
+                return
+            self.title.setText(project.get("name", ""))
+            self.restore_timeline(project, selection)
+            self.keys.record()
+            self.save_working()
+            return True
         if self.items.count() and project != self.project_data():
-            from PySide6.QtWidgets import QMessageBox
 
             if (
                 QMessageBox.question(self, "Load Show", "Replace the current timeline?")

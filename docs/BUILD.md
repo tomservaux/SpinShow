@@ -23,6 +23,10 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v
 
 The smoke check opens a temporary workspace and renders a frame from the packaged example. Linux unit tests use simulated hardware and temporary projects. They exercise the editor, rendering, archives, Wi-Fi restoration, display identity checks and publish safeguards. The suite also checks nested group rendering and undo, Zoom endpoints, independent fade durations and editing during a simulated publish. It does not verify a real display or Windows networking.
 
+## Verify the workspace
+
+Run `QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest test_menus test_controls.Controls.test_tabs test_controls.Controls.test_live_timeline_tab`. These tests drag all three dividers, restore saved sizes, switch Live on and off, and exercise menu commands and About links. They also verify the autosave interval, retention, recovery after reopening a show, cancellation and undo. The update and browser actions use mocks.
+
 ## Verify grouped rendering
 
 Run the focused editor and render tests after changing project data or compositing.

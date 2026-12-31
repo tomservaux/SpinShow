@@ -6,6 +6,23 @@ Start with **Preview**, the mint local timeline. **Live**, in amber, reports the
 
 ![The editing workspace](workspace.png)
 
+## Resize the workspace
+
+1. Drag the divider between the left panel and the preview. A wider panel gives long clip and layer names more room.
+2. For a second panel, right-click **History** or another tab and choose **Dock right**. Drag its inner edge left or right. Empty docks disappear when you move their last tab away.
+3. Drag the horizontal divider above the timelines upward to enlarge clip thumbnails. Drag down to return to a compact timeline. When **Live** is visible, both timelines share the available space.
+4. Double-click a divider to reset that dimension. **View → Reset Panel Sizes** restores all three sizes while keeping tabs in place. To reset tab placement too, right-click a tab and choose **Restore default layout**.
+
+SpinShow stores sizes and tab placement in your local workspace. Opening a different show keeps them. Resizing only changes the editing view. The display resolution, clip transforms and exported media stay the same.
+
+## Desktop menus
+
+- **File** creates, opens and saves shows. **Save Show As** writes a separate copy. Import media, add text or export a playlist here.
+- **Edit** offers undo, redo, clipboard actions, layer grouping and app settings. When typing a show name, clipboard actions apply to the text.
+- **View** brings a docked tab to the front on its current side and opens the full-size preview.
+- **Playback** controls local preview and offers Test Live. Use the Show toolbar to publish.
+- **Help** opens this guide, keyboard shortcuts, the GitHub repository and update checks. **About SpinShow** shows the version, copyright and full license. **Check for Updates** starts a check and leaves the installation decision to you.
+
 ## Editing workspace
 
 Drag a tab to the highlighted left or right dock. Drop on another tab to change its position. Right-click a tab to dock directly or restore the default layout. SpinShow remembers the layout separately from the show. The right toolbar holds Add media, Text, GIFs, Link original and Export. Add media and Text each offer a new clip or a layer on the current clip. The circular framing icon switches between Fit inside circle and Use full width.
@@ -70,7 +87,7 @@ With an effect or animation selected, use Enter to edit, F2 to rename, Ctrl+C to
 
 **Show settings**, beside Save Show, controls the current show’s default background, framing, snap interval and timing for newly added clips. Use the rear color swatch on the right to override the selected clip’s background. Open the background menu above the eyedropper to clear the background or inherit the show default. Clear backgrounds appear as a subtle checkerboard in local previews. Solid black and other colors stay opaque. The checkerboard never appears in exports or on the fan. Show framing applies to all clips, including imported ones.
 
-**History** contains separate Clip and Show lists. Use the arrows or click a revision. Restoring one clip leaves other clips untouched and creates a reversible show change. Ctrl+Z and Ctrl+Shift+Z navigate the show while Show has focus. Set the number of steps in Settings → History (1–500, default 60). History is local to the current editing session and resets when a show opens.
+**History** contains separate Clip and Show lists. Use the arrows or click a revision. Restoring one clip leaves other clips untouched and creates a reversible show change. Ctrl+Z and Ctrl+Shift+Z navigate the show while Show has focus. Set the number of steps in Settings → History (1–500, default 60). Clip and Show undo steps reset when a show opens. The separate [Autosaves list](#show-folders-and-recovery) remains available across sessions.
 
 **Save and Reload.** Right-click a clip or show to save it or restore a saved version. Saving a show embeds a new snapshot of every clip, including its media, layers, effects and settings. Standalone library clips keep their own versions. Choose **Save** on a linked clip and confirm to overwrite that file, or **Save clip as…** to create a separate copy. **Reload** restores the linked file. **Reload from saved show** restores the embedded snapshot when both sources are available. SpinShow keeps the path associations on this PC. Reload asks for confirmation and supports Undo.
 
@@ -169,7 +186,15 @@ Copy down reuses cached media by fan ID. For missing clips, it looks for matchin
 
 ### Show folders and recovery
 
-Each show has a folder under `~/Videos/SpinShow/Shows`. SpinShow autosaves the timeline and selected clip in `Working copy.json` after edits and on close. The next start restores the last working copy in Preview mode with playback stopped. Use Load Show to reopen a different working copy or a manual `.spinshow` save. Keep local media in place. Cached clips are shared across shows.
+Open **Edit → Settings → History** to change **Timeline autosave (minutes)**. The default is **5 minutes**. Enter a whole number from 1 to 1,440. The first edit starts the timer. Further edits do not delay the save. SpinShow also saves the working copy when closing or switching shows.
+
+1. Choose **View → History**. Under **Autosaves**, the newest timeline appears first, with the date and local time.
+2. Double-click an entry, press Enter on a selected entry or use the restore arrow. Confirm to replace the preview timeline. Cancel keeps your current edits.
+3. SpinShow saves the current timeline before restoring the older one. To reverse a restore, use the Show undo arrow or press **Ctrl+Z** with the editor focused. Restoring leaves the live display and explicitly saved files unchanged.
+
+**History size** also limits the number of autosaves per show (1–500, default 60). As new versions accumulate, the oldest are removed. Switching the selected clip alone does not create another version.
+
+Each show has a folder under `~/Videos/SpinShow/Shows`. **Working copy.json** records the latest timeline and selected clip. The **Autosaves** subfolder holds earlier versions. On startup, SpinShow restores the last working copy with playback stopped. Keep original media and cached clips available because these snapshots reference media files. Use **File → Save Show As** for a portable `.spinshow` archive with available media included.
 
 ### Moving, skewing and rotating
 

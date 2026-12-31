@@ -248,6 +248,11 @@ class Preferences(QDialog):
         self.history_size.setRange(1, 500)
         self.history_size.setValue(data.get("history_size", 60))
         history.addRow("History size", self.history_size)
+        self.autosave_minutes = WholeNumber()
+        self.autosave_minutes.setRange(1, 1440)
+        self.autosave_minutes.setValue(data.get("autosave_minutes", 5))
+        self.autosave_minutes.setToolTip("Save the timeline working copy every 1–1440 minutes while editing")
+        history.addRow("Timeline autosave (minutes)", self.autosave_minutes)
         from updates import UpdatePanel
 
         self.updates = UpdatePanel(self)
@@ -349,6 +354,7 @@ class Preferences(QDialog):
         self.data.update(
             startup_updates=self.updates.automatic.isChecked(),
             history_size=self.history_size.value(),
+            autosave_minutes=self.autosave_minutes.value(),
             fit=self.mode.currentIndex(),
             snap=self.snap.value(),
             padding=self.padding.text(),

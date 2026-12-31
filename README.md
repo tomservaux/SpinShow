@@ -6,14 +6,15 @@
 
 ![SpinShow showing a fox with editable Pixelate and Dissolve effects, an eight-second Preview timeline](docs/workspace.png)
 
-## New in 0.1.4
+## New in 0.1.5
 
-- **Nest groups.** Select sibling layers or groups and press **Ctrl+G**. Give the parent a shared animation while keeping each child editable.
-- **Zoom through an image.** Set the start size, maximum size and rate, then turn on **Disappear at end** to reveal the layer underneath.
-- **Time each fade.** Set independent fade-in and fade-out durations and a hold time on all eight visual effects.
-- **Keep editing during Publish.** SpinShow sends the show as it was when you clicked Publish. Subsequent edits stay local until the next publish.
+Drag the dividers beside the preview to resize the left and right panels. Drag the divider above the timeline to make thumbnails larger. SpinShow remembers your layout. Double-click a divider to reset it or use **View → Reset Panel Sizes** to reset all three.
 
-[Group layers](docs/GUIDE.md#layer-groups) · [Set up a zoom](docs/GUIDE.md#zoom-size-and-rate) · [Time an effect](docs/GUIDE.md#timed-visual-effects) · [Release notes](docs/RELEASES.md)
+**File**, **Edit**, **View**, **Playback** and **Help** bring common commands together. Open **Help → About SpinShow** for the version, license, GitHub repository and update check.
+
+**History → Autosaves** lets you restore a previous timeline without leaving SpinShow. Autosave defaults to five minutes. Change it under **Edit → Settings → History**.
+
+[Restore an autosave](docs/GUIDE.md#show-folders-and-recovery) · [Resize the workspace](docs/GUIDE.md#resize-the-workspace) · [Desktop menus](docs/GUIDE.md#desktop-menus) · [Release notes](docs/RELEASES.md)
 
 ## Choose a build
 

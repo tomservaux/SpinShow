@@ -65,4 +65,5 @@ DESKTOP
 if [[ "$previous" == "$root"/release.* && "$previous" != "$stage" && -f "$previous/start" && "$(dirname "$previous")" == "$root" ]]; then
     rm -rf -- "$previous"
 fi
-echo "Installed SpinShow. Open it from Applications or run $bin/spinshow"
+version=$(awk -F'"' '/^VERSION = / {print $2; exit}' updates.py)
+echo "Installed SpinShow $version. Open it from Applications or run $bin/spinshow"

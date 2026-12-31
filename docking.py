@@ -1,6 +1,6 @@
 """Two tab groups for the SpinShow workspace, independent of show metadata."""
 
-from PySide6.QtCore import Qt, QRect, QTimer
+from PySide6.QtCore import Qt, QRect, QTimer, QPoint, QEvent
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QMenu,
+    QSplitter,
 )
 from library import read_json, write_json
 
@@ -80,10 +81,57 @@ class DockBar(QTabBar):
             self.docks.save()
 
 
+class Divider(QSplitter):
+    def __init__(self, orientation, docks):
+        super().__init__(orientation)
+        self.docks = docks
+        self.setChildrenCollapsible(False)
+        self.setHandleWidth(7)
+        self.setStyleSheet("""
+            QSplitter::handle {background:#243344; border-radius:3px;}
+            QSplitter::handle:hover, QSplitter::handle:pressed {background:#51bba9;}
+        """)
+        self.splitterMoved.connect(self.moved)
+
+    def createHandle(self):
+        handle = super().createHandle()
+        handle.setToolTip("Drag to resize • Double-click to reset")
+        handle.installEventFilter(self)
+        return handle
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
+            if self.orientation() == Qt.Vertical:
+                self.docks.extra = 0
+            else:
+                side = 0 if obj is self.handle(1) else 1
+                self.docks.widths[side] = 340
+            self.docks.fit()
+            self.docks.save()
+            return True
+        return super().eventFilter(obj, event)
+
+    def moved(self, position, index):
+        d = self.docks
+        if self.orientation() == Qt.Horizontal:
+            side = 0 if index == 1 else 1
+            d.widths[side] = self.sizes()[2 * side]
+        else:
+            d.extra = max(0, self.sizes()[1] - d.tracks.minimumSizeHint().height())
+        d.save()
+        d.window.paint_preview()
+
+
 class Docks:
     def __init__(self, w):
         self.window = w
         self.path = w.shows.parent / "workspace.json"
+        self.horizontal = Divider(Qt.Horizontal, self)
+        self.vertical = Divider(Qt.Vertical, self)
+        self.tracks = QWidget()
+        self.rows = QVBoxLayout(self.tracks)
+        self.rows.setContentsMargins(0, 0, 0, 0)
+        self.rows.setSpacing(4)
         self.dragging = False
         self.groups = []
         self.panels = []
@@ -91,7 +139,6 @@ class Docks:
         for side in range(2):
             panel = QWidget()
             panel.setMinimumWidth(265)
-            panel.setMaximumWidth(410)
             layout = QVBoxLayout(panel)
             layout.setContentsMargins(0, 0, 0, 0)
             tabs = QTabWidget()
@@ -113,6 +160,13 @@ class Docks:
         QTimer.singleShot(0, self.window, self.layout)
 
     def restore(self, data):
+        size = data.get("panel_sizes")
+        if not isinstance(size, list) or len(size) != 3 or not all(
+            type(n) is int and 0 <= n <= 16384 for n in size
+        ):
+            size = [340, 340, 0]
+        self.widths = size[:2]
+        self.extra = size[2]
         order = data.get("sides")
         if isinstance(order, list) and all(isinstance(side, list) for side in order):
             order = [
@@ -149,17 +203,37 @@ class Docks:
 
     def layout(self):
         for tabs, panel in zip(self.groups, self.panels):
-            panel.setMinimumWidth(
-                min(405, max(265, tabs.tabBar().sizeHint().width() + 8))
-            )
+            tabs.tabBar().setUsesScrollButtons(True)
             panel.setVisible(tabs.count() > 0)
+        QTimer.singleShot(0, self.window, self.fit)
+
+    def fit(self):
+        if self.vertical.count() != 2:
+            return
+        left, right = [width if tabs.count() else 0 for width, tabs in zip(self.widths, self.groups)]
+        space = self.horizontal.width() - self.horizontal.handleWidth() * sum(bool(x) for x in (left, right))
+        self.horizontal.setSizes([left, max(1, space - left - right), right])
+        self.fit_tracks()
+
+    def fit_tracks(self):
+        if self.vertical.count() != 2:
+            return
+        height = self.tracks.minimumSizeHint().height() + self.extra
+        self.vertical.setSizes([max(1, self.vertical.height() - self.vertical.handleWidth() - height), height])
         QTimer.singleShot(0, self.window.view, self.window.paint_preview)
+
+    def reset_sizes(self):
+        self.widths = [340, 340]
+        self.extra = 0
+        self.fit()
+        self.save()
 
     def save(self):
         try:
             write_json(
                 self.path,
                 {
+                    "panel_sizes": [*self.widths, self.extra],
                     "sides": [
                         [tabs.tabText(i) for i in range(tabs.count())]
                         for tabs in self.groups
@@ -181,10 +255,11 @@ class Docks:
 
     def targets(self):
         view = self.window.view
+        top = view.mapTo(self.window, QPoint()).y()
         width = max(210, min(365, self.window.width() // 4))
         return [
-            QRect(0, view.y(), width, view.height() + 36),
-            QRect(self.window.width() - width, view.y(), width, view.height() + 36),
+            QRect(0, top, width, view.height() + 36),
+            QRect(self.window.width() - width, top, width, view.height() + 36),
         ]
 
     def hover(self, name, pos):

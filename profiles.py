@@ -28,6 +28,7 @@ def settings(path):
         padding="clear",
         snap=0,
         history_size=60,
+        autosave_minutes=5,
         timing=[15.0, 0.0, 0.0, 0.0],
     )
     if not data:
@@ -38,6 +39,9 @@ def settings(path):
             or not 1 <= data["history_size"] <= 500
         ):
             data["history_size"] = 60
+        minutes = data.get("autosave_minutes")
+        if type(minutes) is not int or not 1 <= minutes <= 1440:
+            data["autosave_minutes"] = 5
         displays = data["displays"]
         for p in displays:
             if (
