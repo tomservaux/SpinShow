@@ -1,7 +1,7 @@
 """Shared geometry for the Qt editor and the FFmpeg renderer."""
 
 from layer_filters import filters, FILTERS
-from motion import valid_motion, animated_corner, motions, pack
+from motion import valid_motion, animated_corner, motions, pack, zoom_visibility
 from math import cos, sin, radians, isfinite
 from PySide6.QtGui import QTransform
 
@@ -87,4 +87,5 @@ def spatial_filter(side, size, values, fps=20, *, frame=None, skip=0, duration=1
         f"scale={base}:{base}:force_original_aspect_ratio=decrease:force_divisible_by=2{visual},"
         f"format=gbrap,pad={size}:{size}:(ow-iw)/2:(oh-ih)/2:black@0,setsar=1,"
         "perspective=sense=destination:" + ":".join(coords) + ",format=rgba"
+        + zoom_visibility(effects, fps, skip if frame is None else frame)
     )

@@ -5,9 +5,9 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QMimeData
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem
 from icons import icon
-from layers import CLIP_DATA, rows, effect_names, set_effect_names, groups, save_groups
+from layers import CLIP_DATA, TIMING, rows, effect_names, set_effect_names, groups, save_groups
 from clip_transform import DEFAULT, geometry
-from motion import NAMES, motions, pack
+from motion import CHOICES, effect_label, motions, pack
 from layer_filters import FILTERS
 from motion_dialog import MotionDialog
 
@@ -54,7 +54,7 @@ class EffectTree:
     def populate(self, leaf):
         leaf.layer_count = leaf.childCount()
         for i, (name, values) in enumerate(stack(leaf.clip)):
-            default = NAMES[values[0]]
+            default = effect_label(values)
             node = QTreeWidgetItem(leaf, [name or default])
             node.setIcon(0, icon("Clip animation", "#ffb671"))
             node.setToolTip(0, "Whole clip • " + default)
@@ -64,7 +64,7 @@ class EffectTree:
     def clip_menu(self, menu, row):
         for title, visual in (("Add effect", True), ("Add animation", False)):
             sub = menu.addMenu(title)
-            for kind, name in enumerate(NAMES[1:], 1):
+            for kind, name in CHOICES:
                 if (kind in FILTERS) == visual:
                     sub.addAction(
                         name, lambda checked=False, k=kind: self.edit(row, add=k)
@@ -72,7 +72,7 @@ class EffectTree:
         menu.addAction(icon("Clip animation"), "Add Animation/Effect", lambda: self.edit(row))
         self.paste_action(menu, self.tree.leaves[row])
 
-    def edit(self, row, selected=-1, add=None, layer=-1):
+    def edit(self, row, selected=-1, add=None, layer=-1, *, edit_clip=False):
         w = self.w
         if w.live or w.sending or w.scrub_track:
             return
@@ -90,8 +90,8 @@ class EffectTree:
             *DEFAULT,
             *pack(effect for _, effect in entries),
         ]
-        dlg = MotionDialog(w, path, timing)
-        dlg.setWindowTitle("Clip animations and effects")
+        dlg = MotionDialog(w, path, timing, edit=edit_clip)
+        dlg.setWindowTitle("Edit clip" if edit_clip else "Clip animations and effects")
         dlg.layer_name.hide()
         dlg.name_label.hide()
         dlg.clip_inputs = sequence[6:]
@@ -107,22 +107,25 @@ class EffectTree:
         if add is not None:
             dlg.add_effect(add)
         else:
-            dlg.display_stack(selected)
+            dlg.display_stack(0 if edit_clip and entries else selected)
         if dlg.exec():
             updated = [
                 [name, list(values)] for name, values in zip(dlg.aliases, dlg.stack)
             ]
-            if updated != entries:
-                self.write(row, layer, updated, dlg.stack_list.currentRow())
+            times = [field.value() for field in dlg.timing_fields] if edit_clip else None
+            if updated != entries or (times and times != timing[:4]):
+                self.write(row, layer, updated, dlg.stack_list.currentRow(), times=times)
         dlg.deleteLater()
 
-    def write(self, row, layer, entries, selected):
+    def write(self, row, layer, entries, selected, *, times=None):
         w = self.w
         if w.live or w.sending or w.scrub_track:
             return
         item = w.items.item(row)
         w.keys.record()
         if layer < 0:
+            if times is not None:
+                item.setData(TIMING, times + item.data(TIMING)[4:])
             save_stack(item, entries, layer)
             item.open_layers = True
             w.sync()
@@ -136,7 +139,9 @@ class EffectTree:
             values = pack(effect for _, effect in entries)
             tail[:] = [tail[0] if tail else 0, *geometry(tail[1:]), *values]
             w.layers.write(media, layer)
-        w.layers.select(layer, selected)
+        w.layers.select(layer, selected, clip=layer == -1)
+        if times is not None:
+            w.selected()
         w.keys.record()
 
     def change(self, node, dest=None):
@@ -170,7 +175,7 @@ class EffectTree:
             return
         title = "Paste effect or animation"
         if self.available():
-            title = "Paste " + (self.copied[0] or NAMES[self.copied[1][0]]).replace(
+            title = "Paste " + (self.copied[0] or effect_label(self.copied[1])).replace(
                 "&", "&&"
             )
         if node.group:

@@ -6,11 +6,14 @@
 
 ![SpinShow showing a fox with editable Pixelate and Dissolve effects, an eight-second Preview timeline](docs/workspace.png)
 
-## New in 0.1.3
+## New in 0.1.4
 
-Select layers and press **Ctrl+G** to give them one set of handles and a shared animation stack. Right-click the group, choose **Add Animation/Effect**, then choose **Motion Path**. Drag points to trace the route. Choose **Direct** for straight lines or **Bézier** for curves. Every child stays editable.
+- **Nest groups.** Select sibling layers or groups and press **Ctrl+G**. Give the parent a shared animation while keeping each child editable.
+- **Zoom through an image.** Set the start size, maximum size and rate, then turn on **Disappear at end** to reveal the layer underneath.
+- **Time each fade.** Set independent fade-in and fade-out durations and a hold time on all eight visual effects.
+- **Keep editing during Publish.** SpinShow sends the show as it was when you clicked Publish. Subsequent edits stay local until the next publish.
 
-[Work with groups](docs/GUIDE.md#layer-groups) · [Design a path](docs/GUIDE.md#motion-paths) · [Release notes](docs/RELEASES.md)
+[Group layers](docs/GUIDE.md#layer-groups) · [Set up a zoom](docs/GUIDE.md#zoom-size-and-rate) · [Time an effect](docs/GUIDE.md#timed-visual-effects) · [Release notes](docs/RELEASES.md)
 
 ## Choose a build
 

@@ -3,7 +3,7 @@ from icons import Action
 from pathlib import Path
 from picker import Picker
 from canvas import Canvas, Layout
-from effects import EFFECTS, frame
+from effects import EFFECTS, TEXT_MODES, TEXT_FAMILY, frame
 from PySide6.QtCore import QTimer
 from imageio_ffmpeg import get_ffmpeg_exe
 import time, subprocess
@@ -85,8 +85,16 @@ class Lettering(QDialog):
         self.pick.clicked.connect(self.choose)
         form.addWidget(QLabel("Animation"))
         self.effect = QComboBox()
-        self.effect.addItems(EFFECTS)
-        form.addWidget(self.effect)
+        self.effect.addItems(list(dict.fromkeys(TEXT_FAMILY.get(k,k) for k in EFFECTS)))
+        self.effect_mode = QComboBox()
+        self.effect_mode.setAccessibleName("Animation mode")
+        self.effect_mode.setToolTip("Animation mode")
+        self.effect.currentIndexChanged.connect(lambda _: self.update_modes(self.effect.currentText()))
+        self.update_modes(self.effect.currentText())
+        motion_row = QHBoxLayout()
+        motion_row.addWidget(self.effect)
+        motion_row.addWidget(self.effect_mode)
+        form.addLayout(motion_row)
         self.seconds = WholeNumber()
         self.seconds.setRange(1, 30)
         self.seconds.setValue(5)
@@ -107,6 +115,7 @@ class Lettering(QDialog):
         for sig in [
             self.motion.currentIndexChanged,
             self.effect.currentIndexChanged,
+            self.effect_mode.currentIndexChanged,
             self.seconds.valueChanged,
             self.vertical.currentIndexChanged,
             self.horizontal.currentIndexChanged,
@@ -128,6 +137,17 @@ class Lettering(QDialog):
             self.color = c
             self.paint()
 
+    def update_modes(self, family):
+        self.effect_mode.blockSignals(True)
+        self.effect_mode.clear()
+        for preset, label in TEXT_MODES.get(family, {}).items():
+            self.effect_mode.addItem(label, preset)
+        self.effect_mode.setVisible(bool(self.effect_mode.count()))
+        self.effect_mode.blockSignals(False)
+
+    def preset(self):
+        return self.effect_mode.currentData() or self.effect.currentText()
+
     def settings(self):
         return [
             self.text.toPlainText(),
@@ -138,7 +158,7 @@ class Lettering(QDialog):
             self.horizontal.currentIndex(),
             self.vertical.currentIndex(),
             self.motion.currentIndex(),
-            self.effect.currentIndex(),
+            EFFECTS.index(self.preset()),
             self.seconds.value(),
         ]
 
@@ -151,7 +171,10 @@ class Lettering(QDialog):
         self.horizontal.setCurrentIndex(h)
         self.vertical.setCurrentIndex(v)
         self.motion.setCurrentIndex(motion)
-        self.effect.setCurrentIndex(effect)
+        preset = EFFECTS[effect] if type(effect) is int and 0 <= effect < len(EFFECTS) else "Still"
+        self.effect.setCurrentText(TEXT_FAMILY.get(preset, preset))
+        if preset in TEXT_FAMILY:
+            self.effect_mode.setCurrentIndex(self.effect_mode.findData(preset))
         self.seconds.setValue(seconds)
         self.text.setPlainText(text)
 
@@ -171,14 +194,14 @@ class Lettering(QDialog):
             self.save.setText("Save video and add to playlist")
         else:
             self.save.setText("Save PNG and add to playlist")
-        self.preview = frame(self.model.render(), self.effect.currentText(), 0.4, 638)
+        self.preview = frame(self.model.render(), self.preset(), 0.4, 638)
         self.tick()
 
     def tick(self):
         phase = ((time.monotonic() - self.start) / self.seconds.value()) % 1
         if not self.text.hasFocus() or not hasattr(self, "preview"):
             self.preview = frame(
-                self.model.render(phase), self.effect.currentText(), phase, 638
+                self.model.render(phase), self.preset(), phase, 638
             )
         self.text.viewport().update()
 
@@ -215,7 +238,7 @@ class Lettering(QDialog):
                 encode(
                     self.path,
                     self.model,
-                    self.effect.currentText(),
+                    self.preset(),
                     self.seconds.value(),
                 )
             except Exception as exc:

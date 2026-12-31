@@ -170,13 +170,14 @@ def composite(
     filters.append(f"[{tag}src0]split[{tag}fill][{tag}base]")
     filters.append(f"[{tag}fill]{fill_filter(color, size)}[{tag}bg]")
     sources = [f"[{tag}base]", *(f"[{tag}src{i}]" for i in range(1,len(rows)))]
-    # Group member ranges are contiguous, disjoint and in back-to-front order.
-    # Composite each range on transparency before blending with other layers.
-    for lo, hi, packed in sorted(groups, reverse=True):
+    # Keep original layer slots stable while collapsing children before parents.
+    for key, (lo, hi, packed) in sorted(enumerate(groups), key=lambda e: e[1][1]-e[1][0]):
         if packed:
-            combined = overlay(sources[lo:hi], f"g{lo}mix")
-            sources[lo:hi] = [apply_stack(combined, packed, f"g{lo}fx",
-                                          pivot=group_center(rows[lo:hi]))]
+            combined = overlay([s for s in sources[lo:hi] if s], f"g{key}mix")
+            sources[lo] = apply_stack(combined, packed, f"g{key}fx",
+                                      pivot=group_center(rows[lo:hi]))
+            sources[lo+1:hi] = [None] * (hi-lo-1)
+    sources = [s for s in sources if s]
     if effects or group_pose_values:
         combined = overlay(sources, "mix")
         sources = [apply_stack(combined, effects, "fx", group_pose_values)]

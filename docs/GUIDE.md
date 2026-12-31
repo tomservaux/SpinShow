@@ -20,19 +20,23 @@ The **Show** tab displays one top-level show. Its header follows the show name. 
 
 **Layers.** Expand a clip in Show to see its layers from front to back. Use the lower **+** or right-click the clip or preview to add an image, GIF, video or text. New layers start at 65% scale. Select a layer to adjust its handles, type an angle or apply motion. Unnamed layers use numbered media labels. Hover or edit to see the source filename. Right-click and choose **Edit layer** to change its contents or name. Names stay with the layer when you reorder or save it. Use the arrows to change order and − to remove a layer. The last layer stays until the clip is deleted. Click empty space or the overlapping squares to show every border. Clip timing, fades and transitions apply to the composite.
 
-**Rename items.** In the Show tree, click a name once to select it, pause, then click it again. You can also right-click and choose **Rename** or press **F2**. Press Enter to save or Escape to cancel. This works for the main show, nested shows, clips, layers, animations and effects. Source filenames stay the same. A quick double-click expands or collapses a branch or edits an animation.
+**Rename items.** In the Show tree, click a name once to select it, pause, then click it again. You can also right-click and choose **Rename** or press **F2**. Press Enter to save or Escape to cancel. This works for the main show, nested shows, clips, layers, animations and effects. Source filenames stay the same.
+
+**Double-click to edit.** Use the arrows beside names to expand or collapse branches. Double-click the main show for Show settings. A chained show opens its branch and lets you edit its name. Double-click a clip in Show or on the Preview timeline for timing, fades and whole-clip effects. Double-click a layer to edit its text or media settings, a group to edit its shared effects, or an animation or effect to open that exact entry. You can also double-click artwork in the preview. For grouped artwork this opens the outer group. Select a child in the tree to edit it separately. Double-clicking a handle still resets that control.
 
 ### Layer groups
 
 ![An Ember group with two editable child layers and a shared Flight animation](layer-group.png)
 
-1. Select two or more layers in one clip. Ctrl-click individual layers in the tree or preview, Shift-click a range, or drag a selection rectangle.
+1. Select two or more layers in one clip. Click empty space in the preview to clear the selection and keep the clip visible. Ctrl-click individual layers in the tree or preview, Shift-click a range, or drag a selection rectangle.
 2. Press **Ctrl+G** or right-click the selection and choose **Group layers**. When selected layers are separated by others, SpinShow brings them together at the frontmost selected layer, preserving their order. This can change how they overlap other artwork.
 3. Select the new group for shared handles. Press **F2** to rename it. Expand it to edit individual layers. Right-click the group and choose **Add Animation/Effect** to apply motion, opacity, blur or any other entry to the combined result. A 50% group opacity fades overlapping images together. A layer behind the group stays unchanged.
 4. To reuse a group, select its row and press **Ctrl+D** to duplicate, or **Ctrl+C** and **Ctrl+V** to copy between clips. Save the clip or show to keep the group and its effects.
-5. To separate the layers, select the group row and press **Ctrl+Shift+G** or choose **Ungroup layers**. SpinShow asks before discarding group effects. Each child keeps its own edits. **Ctrl+Z** undoes ungrouping during the session.
+5. To separate the layers, select the group row and press **Ctrl+U** or choose **Ungroup layers**. SpinShow asks before discarding group effects. Each child keeps its own edits. **Ctrl+Z** undoes ungrouping during the session.
 
-A clip can contain several independent groups. A layer belongs to one group at a time. Ungroup before combining members of existing groups. For another level of shared motion, apply it to the parent clip.
+To nest groups, Ctrl-click two group rows or a group and a layer under the same parent. Press **Ctrl+G**. Expand the new parent to edit its children. Each child group applies its own animations and effects first. The parent then processes the combined image. For example, give each child a different rotation and add a single Motion Path to the parent.
+
+Select the parent and press **Ctrl+U** to remove just that level. The confirmation lists the group modifiers that will be deleted. **Cancel** keeps everything. Groups without modifiers ungroup immediately. Ctrl+Shift+G also works. Save a separate copy before opening projects with nested groups in an older version.
 
 ### Animation stacks
 
@@ -111,7 +115,7 @@ The front swatch is the text color. The rear swatch is the current background. C
 
 ## Keyboard
 
-Press F1 for the shortcut list. With Preview focused, Space toggles playback and Esc stops. Ctrl+G groups layers and Ctrl+Shift+G ungroups them. Left and Right seek one second, or five with Shift. Comma and period step frames. Up and Down select clips, Ctrl with Up or Down reorders them. Enter edits, Delete asks before removal, and Ctrl+D duplicates. Use Ctrl+Z to undo and Ctrl+Shift+Z to redo. Ctrl+N starts a new show, Ctrl+O opens, Ctrl+S saves, and Ctrl+Shift+S saves a copy. Text and numeric fields keep their editing keys.
+Press F1 for the shortcut list. With Preview focused, Space toggles playback and Esc stops. Ctrl+G groups layers and Ctrl+U ungroups them. Left and Right seek one second, or five with Shift. Comma and period step frames. Up and Down select clips, Ctrl with Up or Down reorders them. Enter edits, Delete asks before removal, and Ctrl+D duplicates. Use Ctrl+Z to undo and Ctrl+Shift+Z to redo. Ctrl+N starts a new show, Ctrl+O opens, Ctrl+S saves, and Ctrl+Shift+S saves a copy. Text and numeric fields keep their editing keys.
 
 ## Create a show
 
@@ -131,6 +135,8 @@ Search results filter as you type. After three characters, a ranked suggestion a
 ## Preview, test and publish
 
 Use **Copy to Preview** in the Live toolbar to load the display’s show for local editing. The orange **Publish** icon in the Show toolbar replaces Live with the entire top-level show after confirmation, including every nested show. Selecting a clip or branch limits local Play only. Each control follows its own tab when docked. To publish a saved show without loading it into Preview, select a show in **Show Library** and click its orange **Publish** icon. The button stays disabled until you select a visible show. Check the saved show name, duration and active display in the confirmation. Your open Preview stays intact.
+
+**Keep working during Publish.** SpinShow takes a snapshot of the Show timeline when you click Publish. You can edit, save, open another show or play Preview while the confirmed show renders and uploads. Later changes stay local until you publish again. Keep the original source files available until publishing finishes. Stop controls local playback. The display stays reserved for publishing, so switching displays, disconnecting, refreshing Live, copying Live, clearing Live, testing live playback and starting another publish are unavailable. Closing the window during an approved upload lets it finish before SpinShow restores Wi-Fi.
 
 The Live timeline and status row appear only while the Live tab is selected in either dock. Display monitoring continues when the tab is hidden. Choose **Copy to Preview** above the list to edit a local copy. When the stored playlist matches a publication made here, SpinShow reopens the editable show from its local metadata.
 
@@ -171,9 +177,31 @@ Select an image, GIF or video in the Show tree. Stop playback to edit the select
 
 These edits are specific to each clip in the show. They are saved with the timeline and rendered into previews, exports and uploads. A stored MS52 clip with edits needs a linked local copy to render.
 
+In the text editor, choose a preset family and use the adjacent mode selector for **Zoom**, **Rotate**, **Flip**, **Slide**, **Scroll** or **Wipe**. Text presets repeat at the selected loop duration. Older Breathe text uses Zoom → Pulse.
+
 ### Clip animation and playback
 
 Select a layer and open the motion tool. Use **+** to add animations that play together. Select a row to edit its settings. Choosing a new preset appends an entry. The preview shows the combined result. Apply saves the list with the layer. Expand the layer in **Show** to see its animations. Double-click a branch or right-click it and choose **Edit** to edit it, use the arrows to change the order of transforms, or use **−** to remove just that animation. Double-click the center handle to recenter without changing other edits.
+
+#### Timed visual effects
+
+Choose **Add Animation/Effect** on a layer, a group or a whole clip. Opacity, Blur, Dissolve, Color Dissolve, Pixelate, Grayscale, Sepia and Invert all offer these five modes. Look under **Mode**, **Dissolve mode** or **Pixel motion**. Existing constant, dissolve and pixel motion settings are still available.
+
+| Mode | What happens |
+| --- | --- |
+| Fade In | Low to high, then stays high |
+| Fade Out | High to low, then stays low |
+| Fade In/Out | Low to high, holds, then returns to low |
+| Fade Out/In | High to low, holds, then returns to high |
+| Pulse | Repeats low to high, hold, then low |
+
+**Start** is measured from the beginning of the clip. Until then the effect stays at its initial level. **Fade in** controls the time from low to high. **Fade out** controls the time from high to low. Set each independently in Fade In/Out, Fade Out/In and Pulse. Older effects open with the original time in both fields. **Hold** is the time spent at the turning point. The editor shows the total timing and warns when the clip ends early.
+
+For example, set **Opacity → Fade In/Out**, **Low** to 0%, **High** to 100%, **Start** to 1 second, **Fade in** to 0.5 seconds, **Hold** to 3 seconds and **Fade out** to 1.5 seconds. The layer stays invisible for a second, fades in by 1.5 seconds, stays visible until 4.5 seconds, then fades out by 6 seconds.
+
+![Ember fox with a half-second fade in, three-second hold and one-and-a-half-second fade out](fade.png)
+
+Fade In increases the selected effect. For Opacity this makes the image more visible. For Dissolve and Color Dissolve it removes more pixels. Use Fade Out to reveal those pixels. Pixelate changes the block size, Blur changes the radius, and Grayscale, Sepia and Invert change strength. A group’s opacity applies to its combined contents.
 
 **Color Dissolve.** Right-click a clip and choose **Add effect → Color Dissolve**. For a single layer, select it and use **+** in its animation editor. Click a color in the preview or click the swatch to enter a color. The eyedropper lets you sample the original preview or another part of SpinShow. Set **Start** in seconds from the beginning of the clip. **Duration** sets how long removal takes. A shorter duration is faster. For example, Start 2 s and Duration 0.5 s removes the chosen color between 2 and 2.5 seconds.
 
@@ -181,7 +209,26 @@ Use **Fully dissolved** to tune the same 0–255 tolerance slider used by Remove
 
 The **Visual effects** section in the + menu includes Color Dissolve, Dissolve, Pixelate, Blur, Opacity, Grayscale, Sepia and Invert. Effects run in list order on the layer before motion. Place **Dissolve** below **Pixelate** to remove whole blocks from the nearest Pixelate above it. As the grid shrinks or grows, every pattern follows the current blocks. Move Dissolve above Pixelate or remove Pixelate to restore its independent **Pixel size** (1–128 px). For Pixelate, set the start size and choose **Once**, **Repeat**, or **Back and forth**. Set the end size and transition time for one direction. A smaller end size brings details back into focus. For Dissolve, choose a **Pattern** from Random, Checkerboard, Chase, Explode, Lightning, four directional wipes, Diagonal, Blinds, Spiral, Diamond, Iris and Clock. Hide removes blocks in pattern order. Reveal reverses that order. Select a constant amount or choose Reveal, Hide or Reveal and hide and set the transition duration. Transparent areas reveal the layers underneath.
 
-Choose **Rotate** for continuous rotation. **Spiral in**, **Spiral out**, and **Spiral in and out** move the clip around its placed center. Set the duration per transition, turns, radius and direction. Enable **Rotate while spiraling** to spin the clip about its own center throughout playback, with independent RPM and direction. Short clips automatically limit the transition time to fit.
+#### Zoom size and rate
+
+Choose **Add Animation/Effect → Zoom** on a layer, group or clip. **100%** means its placed size. **Rate** is the percentage of that size added or removed per second. **Start** is measured from the beginning of the clip. The item keeps its placed size until that time.
+
+| Mode | Sizes | Playback |
+| --- | --- | --- |
+| In | Start size → Max size | Grows once |
+| Out | Start size → Min size | Shrinks once |
+| Both | Min size → Max size → Min size | Makes one round trip |
+| Pulse | Min size ↔ Max size | Repeats. **Zoom out first** starts at the maximum. |
+
+Sizes range from 0% to 10,000%. At 0% the item is invisible. **Disappear at end** hides the item for the rest of the clip after In, Out or Both finishes. Otherwise it holds its final size. The editor shows the time needed and warns when the clip is too short.
+
+To zoom through an image, choose **In**, start at **100%**, set **Max size** to **1,100%** and **Rate** to **500%/s**, then enable **Disappear at end**. The image grows for two seconds and reveals whatever is underneath. Give the clip more than two seconds after Start so you can see the disappearance.
+
+![Zoom In from 100% to 1,100% over two seconds with Disappear at end enabled](zoom.png)
+
+Older zooms keep their original easing until you change their size, rate, mode or disappearance setting. The text editor’s preset animations use their own loop duration. For precise zoom timing on text, add Zoom to the text layer in the Show tree.
+
+Use **Pan** for right, left, up or diagonal travel and **Stretch** for horizontal, vertical or squash and stretch. **Rotate** offers continuous spin, rock or turn and return. **Spiral** has In, Out and Both modes. Set the duration per transition, turns, radius and direction. Enable **Rotate while spiraling** to spin the clip about its own center throughout playback, with independent RPM and direction. Short clips automatically limit the transition time to fit.
 
 Live is amber and Preview is mint. Each has a compact status line and a moving playhead. During a show timed by this PC the playheads follow the show clock. The fan reports its current entry without elapsed time, so the standalone playlist position marked ≈ is estimated from the most recent clip change. When joining a running multi-clip playlist, the active clip is highlighted immediately and the playhead syncs on the next change. Single-item loops use an estimate from connection time. Refresh after using the remote.
 

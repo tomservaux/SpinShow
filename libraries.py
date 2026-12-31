@@ -160,7 +160,7 @@ class Browser(QWidget):
             return selected[0].data(Qt.UserRole)
 
     def update_publish(self):
-        self.publish_button.setEnabled(bool(self.selected_show()))
+        self.publish_button.setEnabled(not self.w.publish_stage and bool(self.selected_show()))
 
     def publish_selected(self):
         path = self.selected_show()

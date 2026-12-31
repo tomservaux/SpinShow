@@ -20,7 +20,7 @@ Up / Down &nbsp; Select previous / next clip<br><br>
 <b>Animations and effects</b><br>Ctrl + C / X / V &nbsp; Copy, cut or paste to a layer, clip or show<br>
 Ctrl + D &nbsp; Duplicate &nbsp; · &nbsp; Ctrl + Up / Down &nbsp; Reorder<br>
 F2 &nbsp; Rename &nbsp; · &nbsp; Enter &nbsp; Edit &nbsp; · &nbsp; Delete &nbsp; Remove<br><br>
-<b>Layers</b><br>Ctrl + G &nbsp; Group selected layers · Ctrl + Shift + G &nbsp; Ungroup<br>Shift + A &nbsp; Toggle whole-clip handles<br>Ctrl + A &nbsp; Select all layers and show combined handles<br>Ctrl-click toggles layers · Shift-click selects a range<br><br>
+<b>Layers</b><br>Ctrl + G &nbsp; Group selected layers · Ctrl + U &nbsp; Ungroup<br>Shift + A &nbsp; Toggle whole-clip handles<br>Ctrl + A &nbsp; Select all layers and show combined handles<br>Ctrl-click toggles layers · Shift-click selects a range<br><br>
 <b>Clips</b><br>
 F2 &nbsp; Rename in Show &nbsp; · &nbsp; Enter &nbsp; Edit &nbsp; · &nbsp; Delete &nbsp; Remove with confirmation<br>
 Ctrl + Up / Down &nbsp; Move the selected clip<br>
@@ -260,9 +260,10 @@ class EditorKeys(QObject):
         entries = groups(item)
         entries.extend(dict(g, members=[i+first for i in g["members"]]) for g in copied_groups)
         save_groups(item, entries)
-        if len(copied_groups) == 1 and len(copied_groups[0]["members"]) == len(copied):
-            w.layers.write(media, -1-len(entries))
-            return True
+        for pos, group in enumerate(copied_groups, len(entries)-len(copied_groups)):
+            if len(group["members"]) == len(copied):
+                w.layers.write(media, -2-pos)
+                return True
         w.layers.write(media, len(media) - 1)
         if len(copied) > 1:
             w.layers.select_many(set(range(first, len(media))), first)
@@ -391,7 +392,10 @@ class EditorKeys(QObject):
         ):
             w.layers.select_all()
             return True
-        if key == Qt.Key_G and obj in (w.tree, w.view, w):
+        if key == Qt.Key_U and mod == Qt.ControlModifier and obj in (w.tree, w.view, w, w.strip):
+            w.layers.ungroup()
+            return True
+        if key == Qt.Key_G and obj in (w.tree, w.view, w, w.strip):
             if mod == (Qt.ControlModifier | Qt.ShiftModifier):
                 w.layers.ungroup()
                 return True

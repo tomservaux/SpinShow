@@ -1,3 +1,4 @@
+from copy import deepcopy
 from scrub import render_frame
 from docking import Docks
 from history import HistoryPanel, CLIP_ID
@@ -84,6 +85,7 @@ class Studio(QWidget):
         self.setWindowTitle("SpinShow")
         self.resize(1280, 860)
         self.busy = False
+        self.publish_stage = None
         self.online_job = False
         self.closing = False
         self.setAcceptDrops(True)
@@ -450,7 +452,7 @@ class Studio(QWidget):
         bar.addStretch()
         r = row(layout)
         self.toggle = button("Connect to fan", self.toggle_network, r)
-        button("Refresh display", self.refresh, r)
+        self.refresh_button = button("Refresh display", self.refresh, r)
         self.auto = QCheckBox("Connect to default at startup")
         r.addWidget(self.auto)
         self.auto.setChecked(not (CACHE / "offline").exists())
@@ -546,7 +548,7 @@ class Studio(QWidget):
         self.keys.reset()
 
     def rename_display(self):
-        if not self.profile:
+        if not self.profile or self.publish_stage:
             return
         profiles = self.config["displays"].copy()
         i = profiles.index(self.profile)
@@ -881,7 +883,7 @@ class Studio(QWidget):
             self.found((cached, None), cached=True)
 
     def open_playlist(self):
-        if self.live or self.sending:
+        if self.live or self.sending or self.publish_stage:
             return
         self.cancel_preview()
         published = active_publication(self.library, self.entries, self.last_report)
@@ -989,7 +991,7 @@ class Studio(QWidget):
         self.fan_header.setToolTip(
             "\n".join(map(str, self.match_paths)) or str(self.library.current)
         )
-        self.load_playlist.setEnabled(bool(items))
+        self.load_playlist.setEnabled(bool(items) and not self.publish_stage)
 
     def set_snap(self, value):
         self.strip.snap = value
@@ -1295,17 +1297,31 @@ class Studio(QWidget):
         dlg.timer.stop()
         dlg.deleteLater()
 
-    def online(self, fn, callback, msg, *, clearing=False):
+    def set_publish_stage(self, stage):
+        # Publishing owns the display connection, never the Preview editor.
+        self.publish_stage = stage
+        for control in (self.copy_up, self.toggle, self.refresh_button, self.test_button):
+            control.setEnabled(not stage)
+        self.selector.setEnabled(not stage and bool(self.profile) and not self.connecting)
+        self.load_playlist.setEnabled(not stage and bool(self.entries))
+        self.show_library.update_publish()
+
+    def online(self, fn, callback, msg, *, clearing=False, publish_stage=None):
         if self.online_job or self.closing:
             return
         self.online_job = True
+        if publish_stage:
+            self.set_publish_stage(publish_stage)
+            if publish_stage == "upload":
+                self.publish_bar.show()
+                self.publish_progress(0, "Preparing show")
         self.clear_live.setEnabled(False)
         self.stop_monitor()
         previous = self.monitor
         self.device.setText(msg)
         job = self.networker = Job(self)
 
-        profile = self.profile
+        profile = deepcopy(self.profile)
 
         def execute():
             if previous:
@@ -1317,10 +1333,13 @@ class Studio(QWidget):
 
         def done():
             self.online_job = False
-            failed_change = self.sending and not self.live and job.error is not None
+            uploading = publish_stage == "upload"
+            if publish_stage:
+                self.set_publish_stage(None)
+            failed_change = (self.sending or uploading) and not self.live and job.error is not None
             if self.live:
                 self.end_live()
-            elif self.sending:
+            elif self.sending or uploading:
                 if job.error is not None:
                     self.publish_bar.hide()
                     self.status.setText(
@@ -1336,8 +1355,9 @@ class Studio(QWidget):
                         else "Published 100% • Playback confirmed"
                     )
                     self.publish_timeout.start(2500)
-                self.lock_editing(False)
-                self.stop_button.setEnabled(True)
+                if not uploading:
+                    self.lock_editing(False)
+                    self.stop_button.setEnabled(True)
             if job.error:
                 print(job.error, flush=True)
             self.sending = False
@@ -1405,7 +1425,7 @@ class Studio(QWidget):
             self.closing = True
             self.hide()
             event.ignore()
-            if not self.sending and not self.live:
+            if not self.sending and not self.live and self.publish_stage != "upload":
                 self.leave()
             QTimer.singleShot(200, self.finish)
 
@@ -2160,7 +2180,7 @@ class Studio(QWidget):
         proc.start(args[0], args[1:])
 
     def publish_progress(self, percent, stage):
-        if not self.sending or self.live:
+        if self.live or (not self.sending and self.publish_stage != "upload"):
             return
         self.publish_bar.setValue(percent)
         self.publish_bar.setToolTip(f"{stage} • {percent}%")
@@ -2177,28 +2197,32 @@ class Studio(QWidget):
         ):
             self.status.setText("Connect and wait for the MS52 to finish first.")
             return
-        project = None
-        if path:
-            from zipfile import BadZipFile
+        # Capture all editable data now, before the first asynchronous check.
+        # The worker never reads the live Qt tree or the user's later edits.
+        snapshot = None if path else deepcopy(self.project_data())
+        if snapshot is not None:
+            if not snapshot["items"]:
+                self.status.setText("Choose a nonempty show of up to ten minutes.")
+                return
+            self.save_working()
+        library = self.library
+        display_name = self.display_name()
 
-            try:
-                project = load_saved(path, self.library)
+        def prepare():
+            project = snapshot
+            if path:
+                project = load_saved(path, library)
                 validate(project)
                 project["name"] = str(project.get("name") or Path(path).stem)
-                sequence = project_sequence(self.library, project)
-            except (OSError, ValueError, KeyError, TypeError, IndexError, BadZipFile) as exc:
-                self.status.setText(f"Cannot publish saved show • {exc}")
-                return
-        else:
-            sequence = self.sequence()
-        if not sequence or plan(sequence)[1] > 600:
-            self.status.setText("Choose a nonempty show of up to ten minutes.")
-            return
+            result = playlist()
+            backup = live_backup(library, *result, display_name) if result[0] else None
+            return result, project, backup
+
         self.publish_timeout.stop()
         self.publish_bar.hide()
         self.online(
-            playlist, lambda result: self.review_publish(result, project),
-            "Checking the current live show…",
+            prepare, lambda data: self.review_publish(*data),
+            "Checking the current live show…", publish_stage="check",
         )
 
     def request_preview_clear(self):
@@ -2351,11 +2375,11 @@ class Studio(QWidget):
             note += f"\n{missing_count} files have no local media. Saving the playlist alone cannot restore these files."
         return note
 
-    def review_publish(self, result, library_project=None):
+    def review_publish(self, result, snapshot=None, backup=None):
         entries, state = result
         self.found(result)
         # Selection limits local playback only. Publish always reads the full document.
-        project = library_project if library_project is not None else self.project_data()
+        project = snapshot if snapshot is not None else deepcopy(self.project_data())
         items = project_sequence(self.library, project)
         duration = plan(items)[1]
         if not items or duration > 600:
@@ -2380,7 +2404,7 @@ class Studio(QWidget):
         note = ""
         if entries:
             try:
-                _, saved, missing_count = live_backup(
+                _, saved, missing_count = backup or live_backup(
                     self.library, entries, state, self.display_name()
                 )
             except (OSError, ValueError) as exc:
@@ -2416,31 +2440,25 @@ class Studio(QWidget):
                 return
         project["name"] = name
         entries = self.entries.copy()
-        if library_project is None:
-            self.save_working()
-        self.cancel_preview()
-        self.sending = True
-        self.lock_editing(True)
-        self.stop_button.setEnabled(False)
         self.publish_timeout.stop()
-        self.publish_bar.show()
-        self.publish_progress(0, "Preparing show")
+        library = self.library
+        report = self.publishing.emit
         destination = Path(self.tmp.name)
         display_name = self.display_name()
         self.online(
             lambda: publish_show(
-                self.library,
+                library,
                 project,
                 items,
                 destination,
                 entries,
-                progress=self.publishing.emit,
+                progress=report,
                 expected_state=state,
                 replace=bool(entries),
                 display_name=display_name,
             ),
             lambda result: self.found(result, started=True),
-            "Preparing show • 0%",
+            "Preparing show • 0%", publish_stage="upload",
         )
 
     def preview(self, *_):

@@ -100,7 +100,7 @@ def validate(doc, clip=False):
             groups = labels.get("groups", [])
             if not isinstance(groups, list):
                 raise ValueError("Invalid layer groups")
-            used = set()
+            ranges = []
             layer_count = 1 + len(extra_rows(doc, i))
             for group in groups:
                 if not isinstance(group, dict) or not isinstance(group.get("name"), str):
@@ -108,9 +108,13 @@ def validate(doc, clip=False):
                 ids = group.get("members")
                 if (not isinstance(ids, list) or len(ids) < 2
                         or not all(type(i) is int and 0 <= i < layer_count for i in ids)
-                        or ids != list(range(ids[0], ids[-1]+1)) or used.intersection(ids)):
+                        or ids != list(range(ids[0], ids[-1]+1))):
                     raise ValueError("Invalid grouped layers")
-                used.update(ids)
+                members = set(ids)
+                for other in ranges:
+                    if members & other and not (members < other or other < members):
+                        raise ValueError("Layer groups must be separate or strictly nested")
+                ranges.append(members)
             for stack in [labels.get("stack", []), *(group.get("stack") for group in groups)]:
                 if not isinstance(stack, list) or any(
                     not isinstance(pair, list)

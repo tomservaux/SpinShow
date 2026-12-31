@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 from icons import Action, icon
 from graphics import Lettering
-from motion import NAMES, motions
+from motion import effect_label, motions
 from composition import STILLS
 from uuid import uuid4
 from cutout import cutouts, CutoutPreview
@@ -63,11 +63,26 @@ def save_groups(item, entries):
     item.setData(CLIP_DATA, labels or None)
 
 
+def compatible_selection(item, selected):
+    # Only siblings can be combined. Never tear a child out of another branch.
+    for group in groups(item):
+        members = set(group["members"])
+        if selected & members and not (selected < members or members < selected):
+            return False
+    return True
+
+
 def permute_names(item, order):
     retained = []
-    for group in groups(item):
+    # If deletion leaves a parent with just one subgroup, retain the child.
+    entries = groups(item)
+    for group in entries:
         members = [i for i, old in enumerate(order) if old in group["members"]]
-        if len(members) >= 2:
+        if len(members) >= 2 and not any(
+            set(child["members"]) < set(group["members"])
+            and all(order[i] in child["members"] for i in members)
+            for child in entries
+        ):
             retained.append(dict(group, members=members))
     save_groups(item, retained)
     names = layer_names(item)
@@ -216,17 +231,16 @@ class LayerPanel(QWidget):
         leaf.layer_nodes = {}
         leaf.group_nodes = {}
         containers = {}
-        for i, group in enumerate(groups(item)):
+        for i, group in sorted(enumerate(groups(item)), key=lambda p: -len(p[1]["members"])):
             for member in group["members"]:
-                containers[member] = (-2-i, group)
+                containers.setdefault(member, []).append((-2-i, group))
         for index in reversed(range(len(stack))):
             path, tail, design = stack[index]
             custom = names[index]
             parent = leaf
-            if index in containers:
-                key, group = containers[index]
+            for key, group in containers.get(index, ()):
                 if key not in leaf.group_nodes:
-                    parent = QTreeWidgetItem(leaf, [group["name"]])
+                    parent = QTreeWidgetItem(parent, [group["name"]])
                     parent.setIcon(0, icon("Group layers", "#ffbd76"))
                     parent.setFlags((parent.flags() | Qt.ItemIsEditable) & ~Qt.ItemIsDragEnabled)
                     parent.setData(0, Qt.UserRole, group["name"])
@@ -242,21 +256,21 @@ class LayerPanel(QWidget):
             entry.setIcon(0, icon("Text graphic" if design else "Add media"))
             entry.setToolTip(0, path)
             self.bind(entry, leaf, index, -1)
-            for effect, (k, *_) in enumerate(motions(tail[7:])):
+            for effect, values in enumerate(motions(tail[7:])):
                 child = QTreeWidgetItem(
-                    entry, [aliases[index][effect] or NAMES[int(k)]]
+                    entry, [aliases[index][effect] or effect_label(values)]
                 )
                 child.setIcon(0, icon("Clip animation", "#72cab5"))
-                child.setToolTip(0, "Double-click to edit " + NAMES[int(k)])
+                child.setToolTip(0, "Double-click to edit " + effect_label(values))
                 child.setFlags(child.flags() | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
                 self.bind(child, leaf, index, effect)
             entry.setExpanded(index not in getattr(item, "closed_layers", set()))
         for key, group_node in leaf.group_nodes.items():
             group_node.fx_offset = group_node.childCount()
             for i, (alias, values) in enumerate(groups(item)[-2-key]["stack"]):
-                child = QTreeWidgetItem(group_node, [alias or NAMES[values[0]]])
+                child = QTreeWidgetItem(group_node, [alias or effect_label(values)])
                 child.setIcon(0, icon("Clip animation", "#ffbd76"))
-                child.setToolTip(0, "Group • " + NAMES[values[0]])
+                child.setToolTip(0, "Group • " + effect_label(values))
                 child.setFlags(child.flags() | Qt.ItemIsEditable | Qt.ItemIsDragEnabled)
                 self.bind(child, leaf, key, i)
             group_node.setExpanded(key not in getattr(item, "closed_layers", set()))
@@ -312,9 +326,13 @@ class LayerPanel(QWidget):
 
             self.down.setEnabled(effect + 1 < len(entries_for(self.item, i)))
         self.select_all_button.setEnabled(bool(n))
-        if self.multiple and not branch:
+        if not branch and (self.multiple or i >= 0) and groups(self.item):
+            self.up.setEnabled(bool(self.stack_order(1)))
+            self.down.setEnabled(bool(self.stack_order(-1)))
+        elif self.multiple and not branch:
             self.up.setEnabled(max(self.multiple) < n - 1)
             self.down.setEnabled(min(self.multiple) > 0)
+        if self.multiple and not branch:
             self.minus.setEnabled(len(self.multiple) < n)
             self.minus.setToolTip(
                 "Remove selected layers"
@@ -344,16 +362,23 @@ class LayerPanel(QWidget):
             self.select_many(set(range(count)), count - 1)
 
     def pick(self, index, modifiers):
-        if index < 0:
+        if index == -1:
             return
-        anchor = self.anchor if self.anchor >= 0 else self.index
-        if modifiers & Qt.ShiftModifier and anchor >= 0:
-            chosen = set(range(min(index, anchor), max(index, anchor) + 1))
+
+        def members(key):
+            return set(groups(self.item)[-2-key]["members"]) if key < -1 else {key}
+
+        target = members(index)
+        anchor = self.anchor if self.anchor != -1 else self.index
+        if modifiers & Qt.ShiftModifier and anchor != -1:
+            ends = members(anchor) | target
+            chosen = set(range(min(ends), max(ends)+1))
         else:
-            chosen = self.multiple.copy() or (
-                {self.index} if self.index >= 0 else set()
-            )
-            chosen.symmetric_difference_update({index})
+            chosen = self.multiple.copy() or ({self.index} if self.index >= 0 else set())
+            if target <= chosen:
+                chosen -= target
+            else:
+                chosen |= target
             anchor = index
         self.select_many(chosen, anchor)
 
@@ -394,10 +419,21 @@ class LayerPanel(QWidget):
         self.list.selection_changed()
         self.changed()
 
+    @staticmethod
+    def expand_parents(node, leaf):
+        while node is not leaf:
+            node = node.parent()
+            node.setExpanded(True)
+
     def highlight(self, leaf, expand=False):
         entry = leaf.layer_nodes.get(self.index) or leaf.group_nodes.get(self.index)
         node = leaf
         self.list.clearSelection()
+        # Keep the clip loaded without selecting its row or whole-clip handles.
+        if self.index == -1 and not self.multiple and not self.clip_selected:
+            self.list.setCurrentItem(None)
+            self.list.last_click = None
+            return
         if leaf.start in self.w.strip.folded:
             self.list.setCurrentItem(self.w.strip.folded[leaf.start])
             return
@@ -418,15 +454,22 @@ class LayerPanel(QWidget):
                 leaf.layer_nodes[max(self.multiple)]
             )
             self.list.clearSelection()
-            for i in self.multiple:
-                leaf.layer_nodes[i].parent().setExpanded(True)
+            remaining = self.multiple.copy()
+            for key, node in leaf.group_nodes.items():
+                ids = set(groups(self.item)[-2-key]["members"])
+                if ids <= remaining:
+                    node.setSelected(True)
+                    remaining -= ids
+                    self.expand_parents(node, leaf)
+            for i in remaining:
+                self.expand_parents(leaf.layer_nodes[i], leaf)
                 leaf.layer_nodes[i].setSelected(True)
             return
         if entry and (expand or leaf.isExpanded()):
             leaf.setExpanded(True)
             leaf.clip.open_layers = True
             node = entry
-            entry.parent().setExpanded(True)
+            self.expand_parents(entry, leaf)
             offset = getattr(entry, "fx_offset", 0)
             if 0 <= self.animation < entry.childCount() - offset:
                 entry.setExpanded(True)
@@ -459,8 +502,8 @@ class LayerPanel(QWidget):
         chosen = sorted(self.multiple)
         if w.live or w.sending or w.scrub_track or len(chosen) < 2 or item is not w.items.currentItem():
             return
-        if any(self.multiple.intersection(g["members"]) for g in groups(item)):
-            w.status.setText("Ungroup existing groups before regrouping their layers.")
+        if not compatible_selection(item, self.multiple):
+            w.status.setText("Select two or more layers or groups under the same parent.")
             return
         media = rows(item)
         # Place nonadjacent selections at the frontmost selected layer.
@@ -486,21 +529,43 @@ class LayerPanel(QWidget):
         self.select(key)
         w.keys.record()
 
-    def ungroup(self):
-        if self.index >= -1 or self.w.live or self.w.sending or self.w.scrub_track:
-            return
+    def selected_groups(self):
         entries = groups(self.item)
-        group = entries[-2-self.index]
-        if group["stack"] and QMessageBox.question(
+        if self.index < -1:
+            return [entries[-2-self.index]]
+        if self.index != -1 or self.animation >= 0:
+            return []
+        remaining = self.multiple.copy()
+        selected = []
+        for group in sorted(entries, key=lambda g: -len(g["members"])):
+            if set(group["members"]) <= remaining:
+                selected.append(group)
+                remaining.difference_update(group["members"])
+        return selected
+
+    def ungroup(self):
+        if (self.w.live or self.w.sending or self.w.scrub_track
+                or self.item is not self.w.items.currentItem()):
+            return
+        targets = self.selected_groups()
+        if not targets:
+            return
+        losses = []
+        for group in targets:
+            if group["stack"]:
+                names = [alias or effect_label(effect) for alias, effect in group["stack"]]
+                losses.append(group["name"] + " — " + ", ".join(names))
+        if losses and QMessageBox.question(
             self, "Ungroup layers",
-            "Remove the group’s effects and animations? Each layer keeps its own edits.",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+            "Ungrouping will delete these group animations and effects:\n\n"
+            + "\n".join(losses)
+            + "\n\nChild groups and layers keep their own edits. Ungroup?",
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel
         ) != QMessageBox.Yes:
             return
         self.w.keys.record()
-        entries.remove(group)
-        save_groups(self.item, entries)
-        selected = set(group["members"])
+        selected = self.multiple.copy()
+        save_groups(self.item, [g for g in groups(self.item) if g not in targets])
         self.write(rows(self.item), max(selected))
         self.select_many(selected, max(selected))
         self.w.keys.record()
@@ -515,7 +580,9 @@ class LayerPanel(QWidget):
             menu.addAction("Ungroup layers", self.ungroup)
         else:
             action = menu.addAction(icon("Group layers"), "Group layers", self.group_selected)
-            action.setEnabled(not any(self.multiple.intersection(g["members"]) for g in groups(self.item)))
+            action.setEnabled(compatible_selection(self.item, self.multiple))
+            if self.selected_groups():
+                menu.addAction("Ungroup layers", self.ungroup)
 
     def context(self, pos):
         if self.multiple and self.animation < 0:
@@ -711,7 +778,7 @@ class LayerPanel(QWidget):
                 QMessageBox.question(
                     self,
                     "Remove layers",
-                    f"Remove {len(self.multiple)} selected layers from this clip? Source files will be kept.",
+                    f"Remove {len(self.multiple)} selected layers from this clip? Groups left with fewer than two children lose their group effects. Source files will be kept.",
                     QMessageBox.Yes | QMessageBox.No,
                     QMessageBox.No,
                 )
@@ -724,8 +791,10 @@ class LayerPanel(QWidget):
             return
         if i < 0 or len(stack) < 2:
             return
-        dissolves = any(i in g["members"] and len(g["members"]) == 2 for g in groups(self.item))
-        note = " This also ungroups the remaining layer and removes any group effects." if dissolves else ""
+        dissolves = any(i in g["members"] and (len(g["members"]) == 2 or any(
+            set(g["members"]) - {i} == set(child["members"]) for child in groups(self.item)
+        )) for g in groups(self.item))
+        note = " This also removes the enclosing group and its effects." if dissolves else ""
         if (
             QMessageBox.question(
                 self,
@@ -756,30 +825,36 @@ class LayerPanel(QWidget):
             )
         menu.addSeparator()
 
-    def stack_order(self, direction, edge):
+    def stack_order(self, direction, edge=False):
         selected = self.multiple or {self.index}
         order = list(range(len(rows(self.item))))
         if min(selected) < 0 or max(selected) >= len(order):
             return []
+        # Move whole sibling units inside the nearest common parent.
+        ranges = [set(g["members"]) for g in groups(self.item)]
+        if any(selected & g and not (selected <= g or g <= selected) for g in ranges):
+            return []
+        scope = min((g for g in ranges if selected < g), key=len, default=set(order))
+        blocks = {}
+        for g in sorted(ranges, key=len, reverse=True):
+            if g < scope and min(g) not in blocks:
+                block = sorted(g)
+                for i in block:
+                    blocks[i] = block
+        units = [blocks.get(i, [i]) for i in sorted(scope)
+                 if i not in blocks or i == blocks[i][0]]
+        moving = [i for i, unit in enumerate(units) if unit[0] in selected]
+        if not moving:
+            return []
         if edge:
-            # Stable partition keeps both selected and untouched layers in order.
-            order.sort(key=lambda i: direction * (i in selected))
+            units.sort(key=lambda unit: direction * (unit[0] in selected))
         else:
-            if min(selected) + direction < 0 or max(selected) + direction >= len(order):
+            if min(moving)+direction < 0 or max(moving)+direction >= len(units):
                 return []
-            for i in sorted(selected, reverse=direction > 0):
-                j = i + direction
-                order[i], order[j] = order[j], order[i]
-        # A group is a single stacking unit. Skip past neighboring groups.
-        for group in groups(self.item):
-            members = group["members"]
-            positions = sorted(order.index(i) for i in members)
-            if positions[-1] - positions[0] + 1 != len(members):
-                if selected.intersection(members):
-                    return []
-                first = positions[0] if direction > 0 else positions[-1]-len(members)+1
-                order = [i for i in order if i not in members]
-                order[first:first] = members
+            for i in sorted(moving, reverse=direction > 0):
+                j = i+direction
+                units[i], units[j] = units[j], units[i]
+        order[min(scope):max(scope)+1] = [i for unit in units for i in unit]
         return order if order != list(range(len(order))) else []
 
     def reorder(self, direction, edge=False):

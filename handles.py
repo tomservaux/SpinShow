@@ -612,7 +612,7 @@ class ImageView(QLabel):
         if not dragged:
             if button == Qt.RightButton:
                 self.studio.clip_menu(self, start.toPoint())
-            elif not mods:
+            elif not mods or self.layer_at(start) < 0:
                 layers.select(-1)
             return
         if self.source is None or self.studio.live or self.studio.sending:
@@ -629,6 +629,14 @@ class ImageView(QLabel):
         elif mods & Qt.ShiftModifier:
             chosen |= existing
         layers.select_many(chosen, max(chosen, default=-1))
+
+    def group_target(self, selected):
+        from layers import groups
+
+        return max(
+            ((len(g["members"]), -2-i) for i, g in enumerate(groups(self.item))
+             if selected in g["members"]), default=(0, selected)
+        )[1]
 
     def mousePressEvent(self, e):
         if e.button() == Qt.RightButton:
@@ -651,7 +659,7 @@ class ImageView(QLabel):
             return
         if e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier) and kind != "Rotate":
             selected = self.layer_at(e.position())
-            self.studio.layers.pick(selected, e.modifiers())
+            self.studio.layers.pick(self.group_target(selected), e.modifiers())
             return
         if self.angle_rect.contains(e.position()):
             QToolTip.hideText()
@@ -678,9 +686,7 @@ class ImageView(QLabel):
                 layers.select(-1)
                 return
             if selected != self.layer_index:
-                from layers import groups
-                target = next((-2-i for i, group in enumerate(groups(self.item))
-                               if selected in group["members"]), selected)
+                target = self.group_target(selected)
                 layers.select(target)
                 if self.layer_index != target:
                     return
@@ -896,8 +902,18 @@ class ImageView(QLabel):
         self.draw()
 
     def mouseDoubleClickEvent(self, e):
+        w = self.studio
+        if (e.button() != Qt.LeftButton or self.source is None or w.live
+                or w.sending or w.scrub_track):
+            return
         kind = self.hit(e)
         if not kind:
+            index = self.layer_at(e.position())
+            if index >= 0 and not e.modifiers() and not self.angle_rect.contains(e.position()):
+                leaf = w.tree.leaves[w.items.currentRow()]
+                target = self.group_target(index)
+                node = leaf.group_nodes[target] if target < -1 else leaf.layer_nodes[target]
+                w.tree.activate_node(node)
             return
         self.drag = (kind, e.position(), self.values, self.factor)
         self.snap_until = None

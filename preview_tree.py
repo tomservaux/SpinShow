@@ -7,6 +7,7 @@ from PySide6.QtCore import QTimer, Qt, QSignalBlocker, QEvent
 from PySide6.QtGui import QDrag, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFileDialog,
     QHeaderView,
     QMenu,
@@ -73,7 +74,9 @@ class PreviewTree(QTreeWidget):
         self.itemExpanded.connect(self.expansion)
         self.itemCollapsed.connect(self.expansion)
         self.setExpandsOnDoubleClick(False)
-        self.itemDoubleClicked.connect(self.activate_node)
+        self.rename_delay = QTimer(self)
+        self.rename_delay.setSingleShot(True)
+        self.rename_delay.timeout.connect(self.finish_name_click)
         self.currentItemChanged.connect(self.select_node)
         w.items.currentRowChanged.connect(self.follow_row)
         w.title.textChanged.connect(self.title_changed)
@@ -343,17 +346,17 @@ class PreviewTree(QTreeWidget):
             w.layers.renamed(node, 0)
             self.update_clip_name(self.leaves[node.start])
         else:
-            from motion import NAMES
+            from motion import effect_label
 
             item = self.leaves[node.start].clip
             if node.layer < 0:
                 entries = clip_stack(item, node.layer)
-                default = NAMES[entries[node.effect][1][0]]
+                default = effect_label(entries[node.effect][1])
                 entries[node.effect][0] = value if value != default else ""
                 save_stack(item, entries, node.layer)
             else:
                 names = effect_names(item)
-                default = NAMES[motions(rows(item)[node.layer][1][7:])[node.effect][0]]
+                default = effect_label(motions(rows(item)[node.layer][1][7:])[node.effect])
                 names[node.layer][node.effect] = value if value != default else ""
                 set_effect_names(item, names)
             node.setText(0, value or default)
@@ -372,8 +375,20 @@ class PreviewTree(QTreeWidget):
         )
         leaf.setText(0, f"{leaf.start + 1}  {title}")
 
+    def finish_name_click(self):
+        if self.last_click is not None and self.last_click is self.currentItem():
+            self.rename_current()
+
     def mouseDoubleClickEvent(self, event):
+        self.rename_delay.stop()
         self.last_click = self.pressed_name = None
+        pos = event.position().toPoint()
+        node = self.itemAt(pos)
+        if (event.button() == Qt.LeftButton and not event.modifiers()
+                and node and pos.x() >= self.visualItemRect(node).left()):
+            event.accept()
+            self.activate_node(node)
+            return
         super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event):
@@ -388,13 +403,15 @@ class PreviewTree(QTreeWidget):
             and len(self.selectedItems()) == 1
         ):
             if node is self.last_click:
-                self.rename_current()
+                # A second single click can still become the start of a double-click.
+                self.rename_delay.start(QApplication.doubleClickInterval())
             else:
                 self.last_click = node
         else:
             self.last_click = None
 
     def mousePressEvent(self, event):
+        self.rename_delay.stop()
         point = event.position().toPoint()
         node = self.itemAt(point)
         self.pressed_name = (
@@ -407,7 +424,7 @@ class PreviewTree(QTreeWidget):
             )
             else None
         )
-        if node and getattr(node, "layer", -1) >= 0 and node.effect < 0:
+        if node and getattr(node, "layer", -1) != -1 and node.effect < 0:
             layers = self.w.layers
             if (
                 event.button() == Qt.RightButton
@@ -445,13 +462,29 @@ class PreviewTree(QTreeWidget):
         super().mousePressEvent(event)
 
     def activate_node(self, node, *_):
-        if hasattr(node, "layer"):
-            if node.effect >= 0:
-                self.w.layers.activate()
-            else:
-                self.toggle(node)
+        w = self.w
+        if w.live or w.sending or w.scrub_track:
+            return
+        self.rename_delay.stop()
+        self.last_click = self.pressed_name = None
+        if self.currentItem() is not node:
+            self.setCurrentItem(node)
         else:
-            self.toggle(node)
+            self.select_node(node)
+        if node.group:
+            if node.path:
+                node.setExpanded(True)
+                self.rename_current()
+            else:
+                w.show_settings()
+        elif not hasattr(node, "layer"):
+            self.fx.edit(node.start, edit_clip=True)
+        elif node.effect >= 0:
+            w.layers.activate()
+        elif node.layer < -1:
+            self.fx.edit(node.start, layer=node.layer)
+        else:
+            w.edit_current()
 
     def layout_strip(self, *_):
         strip = self.w.strip

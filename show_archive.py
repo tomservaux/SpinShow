@@ -10,6 +10,12 @@ from showstore import safe_name
 
 
 def matching_save(library, project):
+    match = matching_archive(library, project)
+    return match[0] if match else None
+
+
+def matching_archive(library, project):
+    """Return the exact document verified, even if the editor saves over its path."""
     for path in library.saved_paths():
         try:
             saved = load_saved(path, library)
@@ -71,7 +77,7 @@ def matching_save(library, project):
                 ):
                     break
             else:
-                return path
+                return path, saved
         except (OSError, TypeError, ValueError, IndexError):
             continue
     return None

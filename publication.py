@@ -3,7 +3,7 @@
 from pathlib import Path
 from packages import load_saved
 from composition import background
-from show_archive import matching_save, copy_show
+from show_archive import matching_archive, matching_save, copy_show
 import tempfile
 import json
 from library import reference, DEVICE, ref_key, read_json, write_json
@@ -85,8 +85,12 @@ def publish_show(
         outgoing, prior, _ = live_backup(library, entries, expected_state, display_name)
         if not prior:
             save_live_backup(library, outgoing)
-    archive = matching_save(library, project) or copy_show(library, project)
-    saved = load_saved(archive, library)
+    match = matching_archive(library, project)
+    if match:
+        archive, saved = match
+    else:
+        archive = copy_show(library, project)
+        saved = load_saved(archive, library)
     if len(saved.get("items", [])) != len(items):
         raise ValueError("Could not verify saved show.")
     sources = project_sequence(library, saved)

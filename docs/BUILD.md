@@ -21,7 +21,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python smoke.py
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m unittest -v
 ~~~
 
-The smoke check opens a temporary workspace and renders a frame from the packaged example. Linux unit tests use simulated hardware and temporary projects. They exercise the editor, rendering, archives, Wi-Fi restoration, display identity checks and publish safeguards. They do not verify a real display or Windows networking.
+The smoke check opens a temporary workspace and renders a frame from the packaged example. Linux unit tests use simulated hardware and temporary projects. They exercise the editor, rendering, archives, Wi-Fi restoration, display identity checks and publish safeguards. The suite also checks nested group rendering and undo, Zoom endpoints, independent fade durations and editing during a simulated publish. It does not verify a real display or Windows networking.
 
 ## Verify grouped rendering
 

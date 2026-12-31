@@ -35,7 +35,21 @@ EFFECTS = [
     "Shimmer",
     "Glitch",
     "Echo",
+    "Zoom out",
+    "Zoom both",
 ]
+
+# The settings file stores the original effect index for each text preset.
+TEXT_MODES = {
+    "Zoom": {"Zoom in":"In", "Zoom out":"Out", "Zoom both":"Both", "Breathe":"Pulse"},
+    "Rotate": {"Spin":"Continuous", "Rock":"Rock", "Pendulum":"Pendulum"},
+    "Flip": {"Flip horizontal":"Horizontal", "Flip vertical":"Vertical"},
+    "Slide": {"Slide left":"Left", "Slide up":"Up"},
+    "Scroll": {"Marquee":"Marquee", "Credits":"Credits"},
+    "Wipe": {"Wipe right":"Right", "Wipe down":"Down", "Iris":"Iris",
+             "Curtains":"Curtains", "Venetian blinds":"Venetian blinds"},
+}
+TEXT_FAMILY = {preset: title for title, modes in TEXT_MODES.items() for preset in modes}
 
 
 def frame(src, kind, t, side=1024):
@@ -81,6 +95,10 @@ def frame(src, kind, t, side=1024):
         draw(x=118 * wave, y=58 * cos(2 * a), s=0.7, r=-12 * wave)
     elif kind == "Zoom in":
         draw(s=0.48 + 0.52 * t, alpha=reveal)
+    elif kind == "Zoom out":
+        draw(s=1 - 0.52 * t, alpha=reveal)
+    elif kind == "Zoom both":
+        draw(s=0.48 + 0.52 * pulse, alpha=reveal)
     elif kind == "Elastic pop":
         draw(s=(1 - exp(-8 * t) * cos(18 * t)) * 0.86, alpha=min(1, (1 - t) * 8))
     elif kind == "Flip horizontal":

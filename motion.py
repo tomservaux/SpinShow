@@ -1,6 +1,6 @@
 """Clip motion shared by the editor, scrubber, playback and publishing."""
 
-from layer_filters import FILTERS, DISSOLVE, COLOR_DISSOLVE, valid_filter
+from layer_filters import FILTERS, DISSOLVE, COLOR_DISSOLVE, valid_filter, valid_fade, FADE_MODES
 from math import sqrt, ceil
 
 # Name, units, initial travel, max travel, initial speed and acceleration
@@ -29,9 +29,94 @@ NAMES = tuple(row[0] for row in EFFECTS) + (
     "Spiral in and out",
     *(info[0] for info in FILTERS.values()),
     "Motion Path",
+    "Zoom · In", "Zoom · Out", "Zoom · Both",
 )
 MOTION_PATH = 24
 MAX_POINTS = 24
+ZOOM_IN, ZOOM_OUT, ZOOM_BOTH = range(25, 28)
+ONE_SHOT = (ZOOM_IN, ZOOM_OUT, ZOOM_BOTH)
+ZOOMS = (*ONE_SHOT, 1, 2)
+MAX_SIZE = 10000
+MAX_RATE = 100000
+
+
+def direct_zoom(row):
+    # A negative rate distinguishes new records from legacy positive frequencies.
+    # Stored fields: mode, -rate, minimum size, maximum size, hide, optional start.
+    return row[0] in ZOOMS and row[1] < 0
+
+
+def zoom_limits(row):
+    if direct_zoom(row):
+        return row[2], row[3], -row[1], bool(row[4])
+    half, _, _, distance = profile(row[:5])
+    low, high = ((100-distance, 100) if row[0] in (2, ZOOM_OUT)
+                 else (100, 100+distance))
+    return low, high, distance/half, False
+
+
+def zoom_expression(row, time):
+    """Percent of placed size, evaluated at the clip clock in seconds."""
+    kind, rate, low, high, _ = row[:5]
+    delay = start_time(row)
+    span = high-low
+    distance = f"(max(0,{time}-{delay})*{-rate})"
+    if kind in (1, 2):
+        distance = f"mod({distance},{2*span})"
+    if kind in (1, 2, ZOOM_BOTH):
+        distance = f"max(0,{span}-abs({distance}-{span}))"
+    else:
+        distance = f"min({span},{distance})"
+    value = f"({high}-{distance})" if kind in (ZOOM_OUT, 2) else f"({low}+{distance})"
+    return f"if(lt({time},{delay}),100,{value})" if delay else value
+
+
+def zoom_visibility(effects, fps, offset):
+    # A zero-sized perspective quad is singular, so suppress its alpha instead.
+    hide = []
+    for row in effects:
+        if not direct_zoom(row):
+            continue
+        low, high, rate, disappear = zoom_limits(row)
+        if disappear:
+            end = start_time(row)+(high-low)/rate*(2 if row[0] == ZOOM_BOTH else 1)
+            hide.append(f"gte(n+{offset},{ceil(end*fps-1e-8)})")
+        if low == 0:
+            size = zoom_expression(row, f"((n+{offset})/{fps})")
+            hide.append(f"lte({size},0.000001)")
+    if not hide:
+        return ""
+    return ",colorchannelmixer=aa=0:enable='" + "+".join(hide) + "'"
+
+
+# Retain all serialized IDs. Each family has a single picker entry.
+FAMILIES = {
+    "Zoom": {ZOOM_IN: "In", ZOOM_OUT: "Out", ZOOM_BOTH: "Both", 1: "Pulse", 2: "Pulse"},
+    "Pan": {3: "Right", 4: "Left", 5: "Up", 6: "Diagonal"},
+    "Rotate": {ROTATE: "Continuous", 7: "Rock", 8: "Turn and return"},
+    "Stretch": {9: "Horizontal", 10: "Vertical", 11: "Squash and stretch"},
+    "Spiral": {SPIRAL_IN: "In", SPIRAL_OUT: "Out", SPIRAL_BOTH: "Both"},
+}
+FAMILY = {k: family for family, modes in FAMILIES.items() for k in modes}
+CHOICES = [(next(iter(modes)), title) for title, modes in FAMILIES.items()]
+CHOICES += [(MOTION_PATH, NAMES[MOTION_PATH]), *((k, info[0]) for k, info in FILTERS.items())]
+NAMES = tuple(
+    f"{FAMILY[i]} · {FAMILIES[FAMILY[i]][i]}" + (" out first" if i == 2 else "")
+    if i in FAMILY else name for i, name in enumerate(NAMES)
+)
+
+
+def parameters(index):
+    if index in ONE_SHOT:
+        index = 2 if index == ZOOM_OUT else 1
+    return EFFECTS[index]
+
+
+def effect_label(row):
+    name = NAMES[row[0]]
+    if len(row) in (8, 9) and row[0] in FILTERS:
+        return f"{name} · {FADE_MODES[row[6]-1]}"
+    return name
 
 
 def start_time(effect):
@@ -63,6 +148,12 @@ def path_axis(points, axis, curved):
 
 
 def defaults(index):
+    if index in ZOOMS:
+        if index == ZOOM_IN:
+            return (index, -200, 100, 500, 0)
+        if index in (ZOOM_OUT, 2):
+            return (index, -50, 50, 100, 0)
+        return (index, -50, 100, 150, 0)
     if index == MOTION_PATH:
         # Seconds, curved, playback, count, start, then x/y and tangent dx/dy.
         return (
@@ -99,11 +190,13 @@ def defaults(index):
         return (index, 0, 0, 0, 15)
     if index in (SPIRAL_IN, SPIRAL_OUT, SPIRAL_BOTH):
         return (index, 2, 1.5, 250, 0)
-    _, _, amount, _, speed, accel = EFFECTS[index]
+    _, _, amount, _, speed, accel = parameters(index)
     return (index, 0.4, amount, speed, accel)
 
 
 def valid_motion(values):
+    if len(values) in (8, 9):
+        return valid_fade(values)
     if values and values[0] == MOTION_PATH:
         return (
             len(values) >= 14
@@ -128,6 +221,9 @@ def valid_motion(values):
     k, f, d, v, a = values
     if not isinstance(k, int):
         return False
+    if direct_zoom(values):
+        return (0.01 <= -f <= MAX_RATE and 0 <= d < v <= MAX_SIZE
+                and type(a) is int and (a == 0 or (a == 1 and k in ONE_SHOT)))
     if k in FILTERS:
         return valid_filter(values)
     if k == ROTATE:
@@ -141,9 +237,9 @@ def valid_motion(values):
         )
     return (
         isinstance(k, int)
-        and 0 < k < len(EFFECTS)
+        and (0 < k < len(EFFECTS) or k in ONE_SHOT)
         and 0.05 <= f <= 3
-        and 0.1 <= d <= EFFECTS[k][3]
+        and 0.1 <= d <= parameters(k)[3]
         and 0.1 <= v <= 3000
         and 0.1 <= a <= 12000
     )
@@ -164,7 +260,12 @@ def displacement(values, t):
     half, v, ramp, travel = profile(values)
     # Fold the full period into a forward and a reverse leg. FFmpeg's
     # perspective filter counts input frames from one.
-    t = f"({half}-abs(mod({t},{2 * half})-{half}))"
+    if values[0] in (ZOOM_IN, ZOOM_OUT):
+        t = f"min({half},{t})"
+    elif values[0] == ZOOM_BOTH:
+        t = f"max(0,{half}-abs({t}-{half}))"
+    else:
+        t = f"({half}-abs(mod({t},{2 * half})-{half}))"
     return (
         f"({accel * 0.5}*{t}*{t}-{accel * 0.5}*pow(max(0,{t}-{ramp}),2)"
         f"-{accel * 0.5}*pow(max(0,{t}-{half - ramp}),2))"
@@ -172,10 +273,18 @@ def displacement(values, t):
 
 
 def motions(values):
-    """Decode five-value effects, optional delay prefixes and variable-size paths."""
+    """Decode legacy effects, timed filters (-1 shared, -2 independent durations) and variable-size paths."""
     rows = []
     i = 0
     while i < len(values):
+        if values[i] in (-1, -2):
+            length = 8 if values[i] == -1 else 9
+            row = tuple(values[i+1:i+1+length])
+            if len(row) != length or row[0] not in FILTERS:
+                raise ValueError("Invalid timed visual effect")
+            rows.append(row)
+            i += 1 + length
+            continue
         if values[i] == MOTION_PATH:
             if (
                 i + 6 > len(values)
@@ -203,6 +312,9 @@ def pack(effects):
     """Keep legacy timing unchanged for effects starting at zero."""
     result = []
     for row in effects:
+        if len(row) in (8, 9) and row[0] in FILTERS:
+            result.extend((-1 if len(row) == 8 else -2, *row))
+            continue
         if row[0] == MOTION_PATH:
             result.extend(row)
             continue
@@ -261,7 +373,7 @@ def animated_corner(values, fps, size, x, y, u, v, duration):
                     value = f"if(gte((in-1)/{fps},{delay}),{value},0)"
                 store(2 + axis, f"ld({2 + axis})+{value}*{size}/672")
             continue
-        if kind >= ROTATE:
+        if ROTATE <= kind <= SPIRAL_BOTH:
             _, seconds, turns, radius, rpm = effect
             if rpm:
                 rotate(f"{t}*{rpm * 2 / 60}*PI")
@@ -289,9 +401,14 @@ def animated_corner(values, fps, size, x, y, u, v, duration):
             store(3, "ld(3)+ld(7)*sin(ld(6))")
             scale("1-0.92*(ld(4)+ld(5))", "1-0.92*(ld(4)+ld(5))")
             continue
+        if direct_zoom(row):
+            value = zoom_expression(row, f"((in-1)/{fps})")
+            store(4, f"max(0.0001,{value}/100)")
+            scale("ld(4)", "ld(4)")
+            continue
         store(4, displacement(effect, t))
-        if kind in (1, 2, 9, 10, 11):
-            factor = "1-ld(4)/100" if kind == 2 else "1+ld(4)/100"
+        if kind in (1, 2, 9, 10, 11, *ONE_SHOT):
+            factor = "1-ld(4)/100" if kind in (2, ZOOM_OUT) else "1+ld(4)/100"
             scale(
                 None if kind == 10 else factor,
                 None if kind == 9 else "1-ld(4)/100" if kind == 11 else factor,

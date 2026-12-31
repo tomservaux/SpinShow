@@ -330,6 +330,75 @@ class PlaybackTests(unittest.TestCase):
             self.assertAlmostEqual(pixel.red(),128,delta=10)
             self.assertLess(pixel.green(),8)
 
+    def test_nested_composite(self):
+        from composition import sequence_item
+        from layer_filters import OPACITY
+        with TemporaryDirectory() as folder:
+            files = []
+            for c in ("red","green","blue","white"):
+                p = Path(folder)/(c+".png")
+                Image.new("RGB",(60,60),c).save(p)
+                files.append(str(p))
+            # Parent and child share the same first index. The white sibling
+            # sits away from the center and only inherits the parent opacity.
+            groups = [dict(name="Group",members=ids,stack=[["",[OPACITY,50,0,0,0]]])
+                      for ids in ([1,2,3],[1,2])]
+            for order in (groups,groups[::-1]):
+                items = [sequence_item(files[0],[2,0,0,0],[
+                    [p,[0,.2,x,0,0,0,0],None] for p,x in zip(files[1:],(0,0,180))],
+                    "#000000",{"groups":order})]
+                img = render_frame(items,plan(items)[0],0,True,"#000000")
+                self.assertAlmostEqual(img.pixelColor(336,336).blue(),64,delta=5)
+                self.assertAlmostEqual(img.pixelColor(516,336).blue(),128,delta=5)
+
+    def test_zoom_and_disappear(self):
+        from composition import sequence_item
+        from motion import ZOOM_IN, ZOOM_OUT, ZOOM_BOTH, pack
+        from timeline import build
+        from handles import read_image
+        with TemporaryDirectory() as folder:
+            paths = []
+            for color in ("red", "blue"):
+                p = Path(folder)/(color+".png")
+                Image.new("RGB",(80,80),color).save(p)
+                paths.append(str(p))
+            def clip(effect):
+                tail = [0,.2,0,0,0,0,0,*pack([effect])]
+                return [sequence_item(paths[0],[2,0,0,0],[[paths[1],tail,None]],"#000000")]
+            def blue(items,t,x=336):
+                return render_frame(items,plan(items)[0],t,True,"#000000").pixelColor(x,336).blue()
+            items = clip((ZOOM_IN,-1000,100,1100,1,.25))
+            self.assertLess(blue(items,.2,500),10)
+            self.assertGreater(blue(items,.75,500),240)
+            self.assertGreater(blue(items,1.2),240)
+            self.assertLess(blue(items,1.25),10)
+            self.assertLess(blue(items,1.8),10)
+            video = build(items, True, Path(folder)/"zoom.mp4")
+            for t, visible in ((1,True),(1.5,False)):
+                image = read_image(str(video),t)
+                center = image.pixelColor(image.width()//2,image.height()//2)
+                self.assertGreater(center.blue() if visible else center.red(),230)
+            self.assertLess(blue(clip((ZOOM_OUT,-100,0,100,0)),1.1),10)
+            for kind in (ZOOM_BOTH,1):
+                items = clip((kind,-400,50,250,0))
+                self.assertLess(blue(items,0,410),10)
+                self.assertGreater(blue(items,.5,410),240)
+                self.assertEqual(blue(items,1.5,410)>128,kind==1)
+
+    def test_zoom_modes(self):
+        from composition import sequence_item
+        from motion import ZOOM_IN, ZOOM_OUT, ZOOM_BOTH
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"zoom.png"
+            Image.new("RGB",(60,60),"white").save(path)
+            for kind, expected in [(ZOOM_IN,[1,1,1]),(ZOOM_OUT,[-1,-1,-1]),
+                                   (ZOOM_BOTH,[1,0,0]),(1,[1,0,1]),(2,[-1,0,-1])]:
+                items = [sequence_item(str(path),[5,0,0,0,0,.3,0,0,0,0,0,kind,.5,45,100,450],[])]
+                for t, state in zip((1,2,3),expected):
+                    img = render_frame(items,plan(items)[0],t,True,"#000000")
+                    self.assertEqual(img.pixelColor(420,336).red()>128,state==1)
+                    self.assertEqual(img.pixelColor(390,336).red()>128,state!=-1)
+
     def test_delayed_stack(self):
         from motion import ROTATE, defaults, pack
         from layer_filters import INVERT, PIXELATE, DISSOLVE
@@ -354,6 +423,93 @@ class PlaybackTests(unittest.TestCase):
             items = [(path, 2, 0, 0, 0, 0, *DEFAULT, *effects)]
             self.assertGreater(frame(.7).pixelColor(336, 336).red(), 220)
             self.assertLess(frame(1.4).pixelColor(336, 336).red(), 20)
+
+    def test_timed_opacity(self):
+        from layer_filters import OPACITY
+        from motion import pack, valid_motion
+        from composition import sequence_item
+        from timeline import build
+        from handles import read_image
+
+        with TemporaryDirectory() as folder:
+            paths=[]
+            for color in ("red","blue"):
+                p=Path(folder)/(color+".png")
+                Image.new("RGB",(48,48),color).save(p)
+                paths.append(str(p))
+            for mode, expected in enumerate((
+                [0,50,100,100,100,100], [100,50,0,0,0,0],
+                [0,50,100,50,0,0], [100,50,0,50,100,100],
+                [0,50,100,50,0,50]),1):
+                effect=(OPACITY,100,0,.5,0,.25,mode,.5 if mode>=3 else 0)
+                self.assertTrue(valid_motion(effect))
+                tail=[0,*DEFAULT,*pack([effect])]
+                items=[sequence_item(paths[0],[2.5,0,0,0],[[paths[1],tail,None]])]
+                for t, pct in zip((0,.5,1,1.5,1.75,2),expected):
+                    img=render_frame(items,plan(items)[0],t,True,"#000000")
+                    self.assertAlmostEqual(img.pixelColor(336,336).blue(),255*pct/100,delta=4,msg=(mode,t))
+                if mode == 3:
+                    video=build(items, True, Path(folder)/"fade.mp4")
+                    for t, pct in ((0,0),(.5,50),(1,100),(1.5,50),(2,0)):
+                        img=read_image(str(video),t)
+                        pixel=img.pixelColor(img.width()//2,img.height()//2)
+                        self.assertAlmostEqual(pixel.blue(),255*pct/100,delta=10,msg=t)
+
+    def test_independent_fade_times(self):
+        from layer_filters import OPACITY
+        from motion import pack, motions, valid_motion
+        from composition import sequence_item
+        from timeline import build
+        from handles import read_image
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"fade.png"
+            Image.new("RGB",(80,80),"white").save(path)
+            for mode,samples in (
+                (3,[(0,0),(.5,128),(.75,255),(1,255),(1.5,128),(2,0)]),
+                (4,[(0,255),(.75,128),(1.25,0),(1.5,0),(1.75,128),(2,255)]),
+                (5,[(.5,128),(1.5,128),(2,0),(2.25,128),(2.5,255)]),
+            ):
+                row=(OPACITY,100,0,.5,0,.25,mode,.25,1)
+                self.assertTrue(valid_motion(row))
+                self.assertFalse(valid_motion((*row[:8],0)))
+                self.assertEqual(motions(pack([row])),[row])
+                items=[sequence_item(str(path),[3,0,0,0,0,*DEFAULT,*pack([row])],[])]
+                for t,expected in samples:
+                    img=render_frame(items,plan(items)[0],t,True,"#000000")
+                    self.assertAlmostEqual(img.pixelColor(336,336).red(),expected,delta=4,msg=(mode,t))
+                if mode==4:
+                    video=build(items, True, Path(folder)/"asymmetric.mp4")
+                    for t,expected in samples:
+                        img=read_image(str(video),t)
+                        self.assertAlmostEqual(img.pixelColor(img.width()//2,img.height()//2).red(),
+                                               expected,delta=10,msg=t)
+
+    def test_fade_filter_frames(self):
+        from layer_filters import FILTERS, DISSOLVE, PIXELATE, COLOR_DISSOLVE, filters
+        from motion import valid_motion, pack, motions
+        import subprocess
+        from imageio_ffmpeg import get_ffmpeg_exe
+        for k, info in FILTERS.items():
+            for mode in range(1,6):
+                row=(k,info[3],0,.5,0,.25,mode,.25 if mode>=3 else 0)
+                if k==DISSOLVE:
+                    row=(k,100,3,.5,4,*row[5:])
+                if k==PIXELATE:
+                    row=(k,1,0,.5,12,*row[5:])
+                if k==COLOR_DISSOLVE:
+                    row=(k,0xFF0000,12,.25,.5,0,*row[6:])
+                self.assertTrue(valid_motion(row))
+                self.assertEqual(motions(pack([row])),[row])
+                vf=filters([row],672,2,4)
+                data=subprocess.check_output([get_ffmpeg_exe(),"-loglevel","error",
+                    "-f","lavfi","-i","color=red:s=48x48:r=4:d=2,format=rgba,drawbox=x=21:y=0:w=4:h=48:color=blue:t=fill",
+                    "-vf","format=rgba"+vf,"-pix_fmt","rgba","-f","rawvideo","-"])
+                size=48*48*4
+                first=data[:size]
+                peak=data[3*size:4*size]
+                self.assertNotEqual(first,peak,(k,mode))
+                if mode>=3:
+                    self.assertEqual(first,data[6*size:7*size],(k,mode))
 
     def test_layer_filters(self):
         from layer_filters import FILTERS, DISSOLVE, PIXELATE

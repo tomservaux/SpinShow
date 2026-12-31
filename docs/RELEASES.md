@@ -1,3 +1,27 @@
+# SpinShow 0.1.4
+
+[Download this release](https://github.com/tomservaux/SpinShow/releases/tag/v0.1.4) · [Setup](INSTALL.md) · [User guide](GUIDE.md)
+
+## Try a timed fade with Ember
+
+1. Drag **Ember.spinclip** onto the Preview timeline. Expand the clip in **Show**.
+2. Right-click **Ember fox**, choose **Add Animation/Effect** and add **Opacity**. Choose **Fade In/Out** with **Low** at 0% and **High** at 100%.
+3. Set **Start** to 1 second, **Fade in** to 0.5 seconds, **Hold** to 3 seconds and **Fade out** to 1.5 seconds. Apply with the checkmark and press **Play**.
+4. The fox reaches full opacity at 1.5 seconds and fades away from 4.5 to 6 seconds. Orbit stays visible. Double-click the Opacity entry to adjust the timing.
+
+## Editing and playback
+
+- [Nest groups](GUIDE.md#layer-groups) with **Ctrl+G**. **Ctrl+U** removes one level and asks before deleting the parent’s animations or effects.
+- Double-click a Show tree item to edit it. Press **F2** to rename it. Click empty space in the preview to clear the selection.
+- [Zoom](GUIDE.md#zoom-size-and-rate) supports In, Out, Both and Pulse. Set sizes up to 10,000% and a rate in percent of the placed size per second. One-shot zooms can disappear at the end.
+- [All eight visual effects](GUIDE.md#timed-visual-effects) offer Fade In, Fade Out, Fade In/Out, Fade Out/In and Pulse. The two directions have separate durations.
+
+## Publishing while editing
+
+[Publish](GUIDE.md#preview-test-and-publish) sends a snapshot of the entire show in the background. You can keep editing, save, play Preview or open another show. Keep source files available until the transfer finishes. Display controls that could interrupt the upload are temporarily disabled. Closing SpinShow waits for the approved transfer to finish before restoring Wi-Fi.
+
+Back up projects before saving them in 0.1.4 if you still use older versions. Earlier builds may skip or reject nested groups and new effect settings.
+
 # SpinShow 0.1.3
 
 [Download this release](https://github.com/tomservaux/SpinShow/releases/tag/v0.1.3) · [Setup](INSTALL.md) · [User guide](GUIDE.md)

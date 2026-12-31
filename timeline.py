@@ -384,6 +384,16 @@ class Strip(QWidget):
             self.remote or min(abs(x - b) for b in self.bounds()) >= 8
         )
 
+    def mouseDoubleClickEvent(self, event):
+        pos = event.position()
+        if (self.remote or not self.items or not hasattr(self, "tree")
+                or event.button() != Qt.LeftButton or event.modifiers()
+                or self.toggle_at(pos) or pos.y() < 14 or pos.x() >= self.bounds()[-1]):
+            return
+        self.previews.hide()
+        i = self.hit(pos.x())
+        self.tree.activate_node(self.folded.get(i) or self.tree.leaves[i])
+
     def mousePressEvent(self, event):
         if (
             self.remote

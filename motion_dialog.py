@@ -22,7 +22,7 @@ from cutout import tolerance_slider
 from colors import Swatch, Dropper
 from layer_filters import (
     COLOR_DISSOLVE,
-    FILTERS,
+    FILTERS, FADE_MODES, OPACITY, fade_times,
     DISSOLVE,
     MODES,
     PIXELATE,
@@ -30,7 +30,7 @@ from layer_filters import (
     PATTERNS,
 )
 from path_editor import PathEditor
-from motion import MOTION_PATH, start_time, EFFECTS, NAMES, ROTATE, SPIRAL_BOTH, defaults, profile, motions, pack
+from motion import effect_label, ZOOM_IN, ZOOM_OUT, ZOOMS, MAX_SIZE, MAX_RATE, zoom_limits, direct_zoom, MOTION_PATH, start_time, CHOICES, FAMILY, FAMILIES, ONE_SHOT, ZOOM_BOTH, parameters, NAMES, ROTATE, SPIRAL_BOTH, defaults, profile, motions, pack
 from numeric import Seconds, WholeNumber
 from previews import args, picture
 
@@ -82,9 +82,9 @@ class MotionDialog(QDialog):
         self.kind = 0
         self.effects = QComboBox()
         self.effects.addItem("＋ Add Animation/Effect")
-        for index, name in enumerate(NAMES[1:], 1):
+        for index, name in CHOICES:
             group = "Visual effects" if index in FILTERS else "Motion"
-            self.effects.addItem(f"{group}   ·   {name}")
+            self.effects.addItem(f"{group}   ·   {name}", index)
         self.effects.installEventFilter(self)
         self.effects.setAccessibleName("Add Animation/Effect")
         self.effects.setToolTip(
@@ -98,6 +98,12 @@ class MotionDialog(QDialog):
         left.addWidget(self.edit_heading)
         form = self.form = QFormLayout()
         left.addLayout(form)
+        self.mode = QComboBox()
+        form.addRow("Mode", self.mode)
+        self.mode.currentIndexChanged.connect(self.switch_mode)
+        self.out_first = QCheckBox("Zoom out first")
+        form.addRow(self.out_first)
+        self.out_first.toggled.connect(self.switch_mode)
         self.fields = []
         for name, low, high, step, tip in [
             ("Frequency", 0.05, 3, 0.05, "Complete cycles per second"),
@@ -130,6 +136,16 @@ class MotionDialog(QDialog):
             form.addRow(name, field)
             return field
 
+        self.zoom_first = number("Start size", 0, MAX_SIZE, 25, " %")
+        self.zoom_last = number("Max size", 0, MAX_SIZE, 25, " %")
+        self.zoom_rate = number("Rate", .01, MAX_RATE, 25, " %/s")
+        self.zoom_hide = QCheckBox("Disappear at end")
+        self.zoom_hide.toggled.connect(self.changed)
+        form.addRow(self.zoom_hide)
+        for box in (self.zoom_first, self.zoom_last):
+            box.setToolTip("100% is the placed size. 500% is five times as large.")
+        self.zoom_rate.setToolTip("Percent of the placed size added or removed each second")
+        self.zoom_hide.setToolTip("Stay hidden for the rest of the clip when the zoom finishes")
         self.seconds = number("Time per spiral", 0.1, 3600, 0.25, " s")
         self.turns = number("Spiral turns", 0.1, 20, 0.25, "")
         self.radius = number("Radius", 1, 638, 10, " px")
@@ -139,6 +155,11 @@ class MotionDialog(QDialog):
         form.addRow(self.spin)
         self.rpm = number("Spin speed", 0.1, 180, 1, " rpm")
         self.spin_direction = direction("Spin direction")
+        self.fade = QComboBox()
+        self.fade.addItems(["Constant", *FADE_MODES])
+        self.fade.currentIndexChanged.connect(self.changed)
+        form.addRow("Mode", self.fade)
+        self.low = number("Low", 0, 100, 1, " %")
         self.amount = number("Strength", 0, 100, 1, " %")
         self.pixel_size = WholeNumber()
         self.pixel_size.setRange(1, 128)
@@ -146,7 +167,7 @@ class MotionDialog(QDialog):
         self.pixel_size.valueChanged.connect(self.changed)
         form.addRow("Pixel size", self.pixel_size)
         self.pixel_mode = QComboBox()
-        self.pixel_mode.addItems(PIXEL_MODES)
+        self.pixel_mode.addItems([*PIXEL_MODES, *FADE_MODES])
         self.pixel_mode.currentIndexChanged.connect(self.changed)
         form.addRow("Pixel motion", self.pixel_mode)
         self.end_size = WholeNumber()
@@ -161,7 +182,7 @@ class MotionDialog(QDialog):
         self.pattern.currentIndexChanged.connect(self.changed)
         form.addRow("Pattern", self.pattern)
         self.phase = QComboBox()
-        self.phase.addItems(MODES)
+        self.phase.addItems([*MODES, *FADE_MODES])
         self.phase.currentIndexChanged.connect(self.changed)
         form.addRow("Dissolve mode", self.phase)
         self.span = number("Transition", 0.1, 3600, 0.25, " s")
@@ -203,8 +224,15 @@ class MotionDialog(QDialog):
         self.key_start = number("Start", 0, 3600, 0.1, " s")
         self.key_start.setToolTip("Seconds from the beginning of this clip")
         self.key_duration = number("Duration", 0.05, 3600, 0.1, " s")
-        for field in (self.key_start, self.key_duration):
-            field.valueChanged.connect(self.timed_preview)
+        self.fade_in = number("Fade in", .1, 3600, .1, " s")
+        self.hold = number("Hold", 0, 3600, .25, " s")
+        self.fade_out = number("Fade out", .1, 3600, .1, " s")
+        self.fade_in.setToolTip("Seconds from low to high")
+        self.hold.setToolTip("Wait at the turning point before reversing")
+        self.fade_out.setToolTip("Seconds from high to low")
+        for field in (self.key_start, self.key_duration, self.fade_in, self.fade_out, self.hold, self.fade):
+            signal = field.currentIndexChanged if field is self.fade else field.valueChanged
+            signal.connect(self.timed_preview)
         self.key_duration.setToolTip(
             "Time to dissolve the selected color • Shorter is faster"
         )
@@ -268,7 +296,7 @@ class MotionDialog(QDialog):
         self.stack_list.setFixedHeight(106)
         right.addWidget(self.stack_list)
         self.stack_list.currentRowChanged.connect(self.load_effect)
-        self.effects.currentIndexChanged.connect(self.add_effect)
+        self.effects.currentIndexChanged.connect(lambda i: self.add_effect(self.effects.itemData(i)))
         self.effects.setEnabled(self.available)
         self.display_stack(0)
         if edit:
@@ -327,11 +355,8 @@ class MotionDialog(QDialog):
     def choose_effect(self):
         menu = QMenu(self)
         menu.addSection("Motion")
-        for index, name in enumerate(NAMES[1:], 1):
-            if index == MOTION_PATH:
-                continue
+        for index, name in CHOICES:
             if index == DISSOLVE:
-                menu.addAction(NAMES[MOTION_PATH], lambda: self.add_effect(MOTION_PATH))
                 menu.addSection("Visual effects")
             menu.addAction(name, lambda checked=False, k=index: self.add_effect(k))
         button = self.buttons[0]
@@ -368,7 +393,7 @@ class MotionDialog(QDialog):
     def entry_label(self, row):
         effect = self.stack[row]
         delay = start_time(effect)
-        return f"{self.aliases[row] or NAMES[effect[0]]}   ·   {delay:g} s"
+        return f"{self.aliases[row] or effect_label(effect)}   ·   {delay:g} s"
 
     def display_stack(self, row):
         self.stack_list.blockSignals(True)
@@ -379,6 +404,28 @@ class MotionDialog(QDialog):
         self.stack_list.setCurrentRow(row if self.stack else -1)
         self.stack_list.blockSignals(False)
         self.load_effect(self.stack_list.currentRow())
+
+    def switch_mode(self, *_):
+        if self.loading or not self.mode.currentData():
+            return
+        kind = self.mode.currentData()
+        if kind == 1 and self.out_first.isChecked():
+            kind = 2
+        if kind == self.kind:
+            return
+        row = self.stack_list.currentRow()
+        settings = self.stack[row]
+        if kind in ZOOMS:
+            low, high, rate, hide = self.zoom_values()
+            values = (kind, -rate, low, high, int(hide and kind in ONE_SHOT))
+        elif ROTATE in (kind, self.kind):
+            values = defaults(kind)
+        elif ROTATE < kind <= SPIRAL_BOTH:
+            values = (kind, *settings[1:5])
+        else:
+            values = (kind, settings[1], min(settings[2], parameters(kind)[3]), *settings[3:5])
+        self.stack[row] = (*values, *settings[5:])
+        self.load_effect(row)
 
     def load_effect(self, row):
         settings = self.stack[row] if row >= 0 else defaults(0)
@@ -407,8 +454,21 @@ class MotionDialog(QDialog):
 
     def configure(self, settings):
         index = settings[0]
+        self.mode.clear()
+        family = FAMILY.get(index)
+        self.form.setRowVisible(self.mode, bool(family))
+        if family:
+            for kind, label in FAMILIES[family].items():
+                if kind != 2:
+                    self.mode.addItem(label, kind)
+            self.mode.setCurrentIndex(self.mode.findData(1 if index == 2 else index))
+        for field in (self.zoom_first, self.zoom_last, self.zoom_rate):
+            self.form.setRowVisible(field, index in ZOOMS)
+        self.form.setRowVisible(self.zoom_hide, index in ONE_SHOT)
+        self.form.setRowVisible(self.out_first, index in (1, 2))
+        self.out_first.setChecked(index == 2)
         for field in self.fields:
-            self.form.setRowVisible(field, 0 < index < ROTATE)
+            self.form.setRowVisible(field, 0 < index < ROTATE and index not in ZOOMS)
         for field in (
             self.seconds,
             self.turns,
@@ -425,6 +485,16 @@ class MotionDialog(QDialog):
         self.path_editor.canvas.setVisible(index == MOTION_PATH)
         if index == MOTION_PATH:
             self.path_editor.load(settings)
+        fade = settings[6] if index in FILTERS and len(settings) in (8, 9) else 0
+        if index in FILTERS:
+            rise, fall = fade_times(settings)
+            for box, duration in ((self.fade_in, rise), (self.fade_out, fall)):
+                box.setMinimum(.05 if index == COLOR_DISSOLVE else .1)
+                box.setValue(duration or 1)
+        self.hold.setValue(settings[7] if fade else 0)
+        self.fade.setItemText(0, "Dissolve" if index == COLOR_DISSOLVE else "Constant")
+        self.fade.setCurrentIndex(fade)
+        self.form.setRowVisible(self.fade, index in FILTERS and index not in (DISSOLVE, PIXELATE))
         settings = settings[:5]
         for field in (self.key_controls, self.key_duration):
             self.form.setRowVisible(field, index == COLOR_DISSOLVE)
@@ -449,7 +519,7 @@ class MotionDialog(QDialog):
         )
         self.form.setRowVisible(self.grid_link, grid is not None)
         if grid:
-            sizes = f"{grid[1]:g} → {grid[4]:g}" if grid[2] else f"{grid[1]:g}"
+            sizes = f"{grid[1]:g} → {grid[4]:g}" if grid[2] or len(grid) in (8, 9) else f"{grid[1]:g}"
             self.grid_link.setText(f"Pixelate · {sizes} px")
             self.grid_link.setToolTip(
                 "Follows the nearest Pixelate above this effect. Edit Pixelate to change the grid."
@@ -481,21 +551,44 @@ class MotionDialog(QDialog):
             self.amount.setMaximum(maximum)
             self.amount.setSuffix(" " + unit)
             self.amount.setValue(settings[1])
+            self.low.setMaximum(maximum)
+            self.low.setSuffix(" " + unit)
+            self.low.setValue(settings[4] if fade and index not in (DISSOLVE, PIXELATE) else 0)
             self.pixel_size.setValue(
                 round(settings[1] if index == PIXELATE else settings[4])
             )
-            self.pixel_mode.setCurrentIndex(settings[2] if index == PIXELATE else 0)
+            self.pixel_mode.setCurrentIndex(
+                (len(PIXEL_MODES)-1+fade if fade else settings[2]) if index == PIXELATE else 0
+            )
             self.end_size.setValue(
                 round(settings[4]) or (64 if settings[1] < 64 else 1)
             )
             pattern, phase = (
                 divmod(settings[2], len(MODES)) if index == DISSOLVE else (0, 0)
             )
+            if index == DISSOLVE and fade:
+                pattern, phase = settings[2], len(MODES)-1+fade
             self.pattern.setCurrentIndex(pattern)
             self.phase.setCurrentIndex(phase)
             self.span.setValue(settings[3] or 1)
             return
-        if index >= ROTATE:
+        if index in ZOOMS:
+            low, high, rate, hide = zoom_limits(settings)
+            first, last = (high, low) if index == ZOOM_OUT else (low, high)
+            self.form.labelForField(self.zoom_first).setText(
+                "Start size" if index in (ZOOM_IN, ZOOM_OUT) else "Min size")
+            self.form.labelForField(self.zoom_last).setText(
+                "Min size" if index == ZOOM_OUT else "Max size")
+            # Legacy motion limits may yield less than a hundredth of a percent.
+            if round(high, 2) == round(low, 2):
+                last = first + (-.01 if index == ZOOM_OUT else .01)
+            self.zoom_first.setValue(first)
+            self.zoom_last.setValue(last)
+            self.zoom_rate.setValue(rate)
+            self.zoom_hide.setChecked(hide)
+            self.legacy_zoom = None if direct_zoom(settings) else (settings, self.zoom_values())
+            return
+        if ROTATE <= index <= SPIRAL_BOTH:
             _, seconds, turns, radius, rpm = settings
             self.seconds.setValue(seconds)
             self.turns.setValue(abs(turns))
@@ -506,7 +599,7 @@ class MotionDialog(QDialog):
             self.spin.setChecked(bool(rpm))
             self.changed()
             return
-        _, unit, _, maximum, _, _ = EFFECTS[index]
+        _, unit, _, maximum, _, _ = parameters(index)
         for i, (box, value, suffix) in enumerate(
             zip(self.fields, settings[1:], ("Hz", unit, unit + "/s", unit + "/s²"))
         ):
@@ -519,8 +612,74 @@ class MotionDialog(QDialog):
             box.blockSignals(False)
         self.changed()
 
+    def zoom_values(self):
+        low, high = self.zoom_first.value(), self.zoom_last.value()
+        if self.kind == ZOOM_OUT:
+            low, high = high, low
+        return low, high, self.zoom_rate.value(), self.zoom_hide.isChecked()
+
+    def fade_mode(self):
+        if self.kind == DISSOLVE:
+            return max(0, self.phase.currentIndex()-len(MODES)+1)
+        if self.kind == PIXELATE:
+            return max(0, self.pixel_mode.currentIndex()-len(PIXEL_MODES)+1)
+        return self.fade.currentIndex() if self.kind in FILTERS else 0
+
+    def fade_controls(self):
+        kind = self.kind
+        mode = self.fade_mode()
+        simple = kind in FILTERS and kind not in (COLOR_DISSOLVE, DISSOLVE, PIXELATE)
+        self.form.setRowVisible(self.low, simple and bool(mode))
+        self.form.setRowVisible(self.fade_in, mode in (1, 3, 4, 5))
+        self.form.setRowVisible(self.fade_out, mode >= 2)
+        self.form.setRowVisible(self.hold, mode >= 3)
+        self.form.setRowVisible(self.span, not mode and kind in (DISSOLVE, PIXELATE))
+        self.form.setRowVisible(self.key_duration, not mode and kind == COLOR_DISSOLVE)
+        if mode:
+            self.span.setEnabled(True)
+            self.end_size.setEnabled(True)
+        if simple:
+            self.form.labelForField(self.amount).setText("High" if mode else FILTERS[kind][1])
+            if mode and kind == OPACITY and self.sender() == self.fade:
+                row = self.stack_list.currentRow()
+                if row >= 0 and tuple(self.stack[row][:5]) == defaults(OPACITY):
+                    self.amount.setValue(100)
+        if kind == PIXELATE:
+            self.form.labelForField(self.pixel_size).setText("Low size" if mode else "Start size")
+            self.form.labelForField(self.end_size).setText("High size" if mode else "End size")
+            if mode and self.sender() == self.pixel_mode:
+                row = self.stack_list.currentRow()
+                if row >= 0 and self.stack[row][2] == 0 and len(self.stack[row]) < 8:
+                    self.end_size.setValue(self.pixel_size.value())
+                    self.pixel_size.setValue(1)
+
     def values(self):
         index = self.kind
+        fade = self.fade_mode()
+        if fade:
+            # Keep the shared-duration format when both directions match.
+            rise, fall = self.fade_in.value(), self.fade_out.value()
+            duration = fall if fade == 2 else rise
+            delay = self.key_start.value()
+            if index == COLOR_DISSOLVE:
+                base = (index, int(self.key_swatch.color[1:],16), self.tolerance.value(),
+                        delay, duration)
+                delay = 0
+            elif index == PIXELATE:
+                base = (index,self.pixel_size.value(),0,duration,self.end_size.value())
+            elif index == DISSOLVE:
+                base = (index,self.amount.value(),self.pattern.currentIndex(),
+                        duration,self.pixel_size.value())
+            else:
+                base = (index,self.amount.value(),0,duration,self.low.value())
+            row = (*base, delay, fade, self.hold.value() if fade >= 3 else 0)
+            return (*row, fall) if fade >= 3 and rise != fall else row
+        if index in ZOOMS:
+            current = self.zoom_values()
+            if self.legacy_zoom and self.legacy_zoom[1] == current:
+                return self.legacy_zoom[0]
+            low, high, rate, hide = current
+            return (index, -rate, low, high, int(hide))
         if index == MOTION_PATH:
             return self.path_editor.values()
         if index == COLOR_DISSOLVE:
@@ -553,7 +712,7 @@ class MotionDialog(QDialog):
                 if index == DISSOLVE
                 else (index, self.amount.value(), 0, 0, 0)
             )
-        if index >= ROTATE:
+        if ROTATE <= index <= SPIRAL_BOTH:
             rpm = self.rpm.value() * (-1 if self.spin_direction.currentIndex() else 1)
             if index == ROTATE:
                 return (index, 0, 0, 0, rpm)
@@ -581,17 +740,57 @@ class MotionDialog(QDialog):
     def changed(self, *_):
         if self.loading:
             return
+        if self.kind in ZOOMS:
+            low, high, _, _ = self.zoom_values()
+            if low >= high:
+                minimum, maximum = self.zoom_first, self.zoom_last
+                if self.kind == ZOOM_OUT:
+                    minimum, maximum = maximum, minimum
+                self.loading = True
+                if (self.sender() == maximum and high > 0) or low == MAX_SIZE:
+                    maximum.setValue(max(.01, high))
+                    minimum.setValue(maximum.value()-.01)
+                else:
+                    maximum.setValue(low+.01)
+                self.loading = False
+        self.loading = True
+        self.fade_controls()
+        self.loading = False
         settings = self.values()
         row = self.stack_list.currentRow()
         if settings and row >= 0:
             delay = self.key_start.value()
             self.stack[row] = (
-                (*settings, delay) if delay and settings[0] not in (COLOR_DISSOLVE, MOTION_PATH) else settings
+                (*settings, delay) if delay and len(settings) == 5 and settings[0] != COLOR_DISSOLVE else settings
             )
             entry = self.stack_list.item(row)
             entry.setText(self.entry_label(row))
-            entry.setToolTip(f"{NAMES[settings[0]]} • Starts at {delay:g} s")
-        if settings and settings[0] == MOTION_PATH:
+            entry.setToolTip(f"{effect_label(settings)} • Starts at {delay:g} s")
+        if self.fade_mode():
+            kind, high, _, seconds, low, _, mode, hold = settings[:8]
+            start = start_time(settings)
+            if kind == COLOR_DISSOLVE:
+                self.tolerance_value.setText(str(settings[2]))
+                seconds = settings[4]
+                low, high, unit = 0, 100, "% removed"
+            elif kind == DISSOLVE:
+                low, unit = 0, "% removed"
+            elif kind == PIXELATE:
+                low, high, unit = high, low, "px"
+            else:
+                unit = FILTERS[kind][2]
+            if mode in (2,4):
+                low,high = high,low
+            path = f"{low:g} → {high:g}" + (f" → {low:g}" if mode >= 3 else "")
+            span = seconds if mode <= 2 else sum(fade_times(settings)) + hold
+            note = f"{path} {unit}\n"
+            note += f"Repeats every {span:g} s" if mode == 5 else f"From {start:g} to {start+span:g} s"
+            length = self.timing_fields[0].value() if self.timing_fields else self.timing[0]
+            if start >= length:
+                note += "\nStart is outside this clip."
+            elif start+span > length:
+                note += "\nThe clip ends before the cycle finishes."
+        elif settings and settings[0] == MOTION_PATH:
             note = "Click to add a point. Drag numbers to move them."
             if settings[2]:
                 note += " Drag the gold squares to adjust the curve."
@@ -630,7 +829,7 @@ class MotionDialog(QDialog):
                 if self.clip_inputs is not None
                 else "Applies to this layer before motion and compositing."
             )
-        elif settings and settings[0] >= ROTATE:
+        elif settings and ROTATE <= settings[0] <= SPIRAL_BOTH:
             index, seconds, turns, radius, rpm = settings
             self.rpm.setEnabled(bool(rpm))
             self.spin_direction.setEnabled(bool(rpm))
@@ -652,9 +851,28 @@ class MotionDialog(QDialog):
                     if rpm
                     else "This spiral adds no spin."
                 )
+        elif settings and settings[0] in ZOOMS:
+            kind = settings[0]
+            low, high, rate, hide = zoom_limits(settings)
+            leg = (high-low)/rate
+            start = self.key_start.value()
+            end = start + leg * (1 if kind in (ZOOM_IN, ZOOM_OUT) else 2)
+            length = self.timing_fields[0].value() if self.timing_fields else self.timing[0]
+            first, last = (high, low) if kind in (2, ZOOM_OUT) else (low, high)
+            note = f"{first:g}% → {last:g}% in {leg:.2f} s"
+            if kind in (1, 2):
+                note += f" • Repeats every {2*leg:.2f} s"
+            else:
+                action = "Disappears" if hide or (kind == ZOOM_OUT and low == 0) else (
+                    "Returns" if kind == ZOOM_BOTH else "Holds")
+                note += f"\n{action} at {end:.2f} s"
+            if start < length <= (end if kind in ONE_SHOT else start+leg):
+                note += "\nClip ends too soon. Increase Rate or lengthen the clip."
+            if not direct_zoom(settings):
+                note += "\nOriginal easing retained until you change the zoom."
         elif settings:
             half, speed, _, travel = profile(settings)
-            unit = EFFECTS[settings[0]][1]
+            unit = parameters(settings[0])[1]
             note = f"Cycle {2 * half:.2f} s   •   Travel {travel:.2f} {unit}\nPeak velocity {speed:.2f} {unit}/s"
             if travel + 0.005 < settings[2]:
                 note += (

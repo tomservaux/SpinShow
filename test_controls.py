@@ -211,6 +211,69 @@ class Controls(unittest.TestCase):
         self.assertEqual(motions(pack(x[1] for x in stack))[1][-1], 2)
         self.assertFalse(valid_timing([5,0,0,0,0,1,0,0,0,0,0,0,2,1]))
 
+    def test_fade_controls(self):
+        from motion_dialog import MotionDialog
+        from motion import motions, pack, start_time, effect_label
+        from layer_filters import FILTERS, FADE_MODES, DISSOLVE, PIXELATE, OPACITY
+        from clip_transform import valid_timing
+        from packages import validate, write_package, load_saved
+        from layers import rows
+
+        w = self.w
+        path = self.folder / "fade.png"
+        Image.new("RGB",(60,60),"blue").save(path)
+        w.insert([str(path)])
+        wait(180)
+        d = MotionDialog(w,str(path),[8,0,0,0])
+        entries = []
+        for kind in FILTERS:
+            d.add_effect(kind)
+            combo = {PIXELATE:d.pixel_mode,DISSOLVE:d.phase}.get(kind,d.fade)
+            for i, label in enumerate(FADE_MODES,1):
+                combo.setCurrentText(label)
+                self.assertEqual(d.fade_mode(),i)
+                d.key_start.setValue(.5)
+                self.assertEqual(d.fade_in.isHidden(), i == 2)
+                self.assertEqual(d.fade_out.isHidden(), i == 1)
+                if i != 2:
+                    d.fade_in.setValue(.25)
+                if i != 1:
+                    d.fade_out.setValue(1.25)
+                if i>=3:
+                    d.hold.setValue(.75)
+                if kind == OPACITY:
+                    self.assertEqual(d.amount.value(),100)
+                row=d.stack[0]
+                self.assertIn(label,effect_label(row))
+                self.assertEqual(start_time(row),.5)
+                self.assertEqual(row[7],.75 if i>=3 else 0)
+                self.assertTrue(valid_timing(d.result_timing()),row)
+                self.assertEqual(motions(pack([row])),[row])
+                d.display_stack(0)
+                self.assertEqual(d.stack[0],row)
+                self.assertEqual(combo.currentText(),label)
+                if i >= 3:
+                    self.assertEqual(d.fade_in.value(),.25)
+                    self.assertEqual(d.fade_out.value(),1.25)
+                    self.assertIn("2.25 s" if i == 5 else "2.75 s", d.note.text())
+                    legacy = row[:8]
+                    d.stack[0] = legacy
+                    d.display_stack(0)
+                    self.assertEqual(d.fade_in.value(), d.fade_out.value())
+                    self.assertEqual(d.stack[0],legacy)
+                    d.fade_out.setValue(1.25)
+            entries.append(["",list(d.stack[0])])
+            d.remove_effect()
+        d.shutdown()
+        w.tree.fx.write(0,0,entries,0)
+        doc=w.project_data()
+        validate(doc)
+        out=self.folder/"fades.spinshow"
+        write_package(out,doc,w.library)
+        saved=load_saved(out,w.library)
+        self.assertEqual(saved["items"][0][1][4:],rows(w.items.currentItem())[0][1])
+        self.assertIn("Pulse",w.tree.leaves[0].layer_nodes[0].child(0).text(0))
+
     def test_filter_controls(self):
         from motion_dialog import MotionDialog
         from layer_filters import DISSOLVE, PIXELATE, BLUR
@@ -268,7 +331,7 @@ class Controls(unittest.TestCase):
         wait(150)
         dlg = MotionDialog(w, str(path), [4, 0, 0, 0])
         dlg.add_effect(1)
-        dlg.fields[1].setValue(40)
+        dlg.zoom_last.setValue(440)
         dlg.add_effect(ROTATE)
         dlg.rpm.setValue(30)
         dlg.add_effect(5)
@@ -276,7 +339,7 @@ class Controls(unittest.TestCase):
         dlg.remove_effect()
         timing = json.loads(json.dumps(dlg.result_timing()))
         self.assertTrue(valid_timing(timing))
-        self.assertEqual(timing[13], 40)
+        self.assertEqual(timing[14], 440)
         self.assertEqual(timing[-1], 30)
         dlg.shutdown()
         w.layers.write([[str(path), timing[4:], None]], 0)
@@ -290,7 +353,7 @@ class Controls(unittest.TestCase):
         pos = tree.visualItemRect(root).topLeft() + QPointF(22, 8).toPoint()
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
         QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
-        wait()
+        wait(QApplication.doubleClickInterval() + 80)
         field = tree.findChild(QLineEdit)
         self.assertTrue(field and field.isVisible())
         self.assertEqual(field.text(), "image.png")
@@ -342,7 +405,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(w.sequence()[0][2], .25)
         d = MotionDialog(w, str(file), [6,0,0,0])
         d.show()
-        d.effects.setCurrentIndex(MOTION_PATH)
+        d.effects.setCurrentIndex(d.effects.findData(MOTION_PATH))
         e = d.path_editor
         self.assertTrue(e.canvas.isVisible())
         d.key_start.setValue(.4)
@@ -472,6 +535,101 @@ class Controls(unittest.TestCase):
         self.assertEqual(groups(w.items.currentItem())[1]["members"],[4,5])
         validate(w.project_data())
 
+    def test_nested_group_shortcuts(self):
+        from layers import groups
+        from packages import validate, write_package, load_saved
+        from motion import defaults, ZOOM_IN
+        from layer_filters import OPACITY
+        w = self.w
+        path = self.folder / "nested.png"
+        Image.new("RGB", (60,60), "blue").save(path)
+        w.insert([str(path)])
+        w.layers.write([[str(path), [0,.2,i*80-160,0,0,0,0],None] for i in range(5)], 0)
+        wait(240)
+        item = w.items.currentItem()
+        for i in (0,2):
+            w.layers.select_many({i,i+1},i)
+            QTest.keyClick(w.tree, Qt.Key_G, Qt.ControlModifier)
+        w.tree.fx.write(0,-2,[["Child fade",[OPACITY,50,0,0,0]]],0)
+        w.layers.select(-2)
+        leaf = w.tree.leaves[0]
+        second = leaf.group_nodes[-3]
+        w.tree.scrollToItem(second)
+        QTest.mouseClick(w.tree.viewport(),Qt.LeftButton,Qt.ControlModifier,
+                         w.tree.visualItemRect(second).center())
+        self.assertEqual(w.layers.multiple,{0,1,2,3})
+        QTest.keyClick(w.tree, Qt.Key_G, Qt.ControlModifier)
+        self.assertEqual(w.layers.index,-4)
+        w.tree.fx.write(0,-4,[["Parent zoom",list(defaults(ZOOM_IN))]],0)
+        leaf = w.tree.leaves[0]
+        for key in (-2,-3):
+            self.assertIs(leaf.group_nodes[key].parent(), leaf.group_nodes[-4])
+        w.layers.select(-4)
+        w.layers.pick(4,Qt.ControlModifier)
+        QTest.keyClick(w.view,Qt.Key_G,Qt.ControlModifier)
+        self.assertEqual(w.layers.index,-5)
+        with patch.object(QMessageBox,"question") as confirm:
+            QTest.keyClick(w.view,Qt.Key_U,Qt.ControlModifier)
+            confirm.assert_not_called()
+        doc = w.project_data()
+        validate(doc)
+        file = self.folder / "nested.spinshow"
+        write_package(file,doc,w.library)
+        self.assertEqual(load_saved(file,w.library)["clip_data"],doc["clip_data"])
+        w.layers.select(-4)
+        with patch.object(QMessageBox,"question",return_value=QMessageBox.Cancel) as confirm:
+            QTest.keyClick(w.tree,Qt.Key_U,Qt.ControlModifier)
+            self.assertIn("Parent zoom",confirm.call_args.args[2])
+            self.assertNotIn("Child fade",confirm.call_args.args[2])
+            self.assertEqual(confirm.call_args.args[-1], QMessageBox.Cancel)
+        self.assertEqual(len(groups(item)),3)
+        with patch.object(QMessageBox,"question",return_value=QMessageBox.Yes):
+            QTest.keyClick(w.tree,Qt.Key_U,Qt.ControlModifier)
+        self.assertEqual(len(groups(item)),2)
+        self.assertEqual(groups(item)[0]["stack"][0][0],"Child fade")
+        validate(w.project_data())
+
+    def test_text_modes(self):
+        from graphics import Lettering
+        from effects import EFFECTS
+        dialog = Lettering(self.w)
+        settings = dialog.settings()
+        for index, preset in enumerate(EFFECTS):
+            settings[8] = index
+            dialog.load(settings)
+            self.assertEqual(dialog.settings()[8],index)
+            self.assertEqual(dialog.preset(),preset)
+        dialog.timer.stop()
+        dialog.deleteLater()
+
+    def test_animation_families(self):
+        from motion_dialog import MotionDialog
+        from motion import FAMILIES, pack, motions, valid_motion
+        path = self.folder / "family.png"
+        Image.new("RGB",(60,60),"red").save(path)
+        d = MotionDialog(self.w,str(path),[6,0,0,0])
+        for title, modes in FAMILIES.items():
+            d.effects.setCurrentIndex(d.effects.findData(next(iter(modes))))
+            d.key_start.setValue(.7)
+            count = len(d.stack)
+            for key in modes:
+                if key == 2:
+                    d.out_first.setChecked(True)
+                else:
+                    d.mode.setCurrentIndex(d.mode.findData(key))
+                self.assertEqual(len(d.stack),count)
+                self.assertEqual(d.stack[-1][0],key)
+                self.assertEqual(d.stack[-1][5],.7)
+                self.assertTrue(valid_motion(d.stack[-1]))
+        for key in (1,2):
+            legacy = (key,.4,30,60,180,.25)
+            d.stack = [legacy]
+            d.aliases = [""]
+            d.display_stack(0)
+            self.assertEqual(d.mode.currentText(),"Pulse")
+            self.assertEqual(motions(pack(d.stack)),[legacy])
+        d.shutdown()
+
     def test_layer_add_menu(self):
         from motion_dialog import MotionDialog
         from motion import ROTATE
@@ -494,9 +652,9 @@ class Controls(unittest.TestCase):
         self.assertEqual(action.text(), "Add Animation/Effect")
         def add_pair(dialog):
             self.assertEqual(dialog.stack_list.currentRow(), -1)
-            dialog.effects.setCurrentIndex(ROTATE)
+            dialog.effects.setCurrentIndex(dialog.effects.findData(ROTATE))
             dialog.key_start.setValue(.75)
-            dialog.effects.setCurrentIndex(BLUR)
+            dialog.effects.setCurrentIndex(dialog.effects.findData(BLUR))
             dialog.key_start.setValue(2.5)
             self.assertEqual(dialog.stack_list.count(), 2)
             self.assertIn("0.75 s", dialog.stack_list.item(0).text())
@@ -512,7 +670,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(w.tree.leaves[0].child(0).childCount(), 2)
         def append(dialog):
             self.assertEqual(dialog.stack_list.currentRow(), -1)
-            dialog.effects.setCurrentIndex(ROTATE)
+            dialog.effects.setCurrentIndex(dialog.effects.findData(ROTATE))
             dialog.key_start.setValue(3)
             dialog.shutdown()
             return 1
@@ -528,15 +686,56 @@ class Controls(unittest.TestCase):
         write_package(file, project, w.library)
         self.assertEqual(load_saved(file, w.library)["layers"][0][0][1], rows(item)[1][1])
 
+    def test_zoom_extents(self):
+        from motion_dialog import MotionDialog
+        from motion import ZOOM_IN, ZOOM_OUT, ZOOM_BOTH, valid_motion
+        from clip_transform import valid_timing
+        path = self.folder / "zoom.png"
+        Image.new("RGB",(80,80),"red").save(path)
+        d = MotionDialog(self.w,str(path),[5,0,0,0])
+        d.add_effect(ZOOM_IN)
+        labels = lambda: [d.form.labelForField(box).text() for box in (d.zoom_first,d.zoom_last)]
+        self.assertEqual(labels(),["Start size","Max size"])
+        self.assertTrue(all(box.isHidden() for box in d.fields))
+        d.zoom_last.setValue(1100)
+        d.zoom_rate.setValue(500)
+        d.zoom_hide.setChecked(True)
+        d.key_start.setValue(.5)
+        self.assertIn("Disappears at 2.50 s",d.note.text())
+        self.assertTrue(valid_timing(d.result_timing()))
+        saved = json.loads(json.dumps(d.result_timing()))
+        restored = MotionDialog(self.w,str(path),saved)
+        self.assertEqual(restored.result_timing(), saved)
+        self.assertTrue(restored.zoom_hide.isChecked())
+        d.mode.setCurrentIndex(d.mode.findData(ZOOM_OUT))
+        self.assertEqual(labels(),["Start size","Min size"])
+        self.assertEqual(d.zoom_first.value(),1100)
+        d.zoom_last.setValue(0)
+        for k in (ZOOM_BOTH,1):
+            d.mode.setCurrentIndex(d.mode.findData(k))
+            self.assertEqual(labels(),["Min size","Max size"])
+            self.assertEqual(d.zoom_values()[:3],(0,1100,500))
+            self.assertTrue(valid_motion(d.stack[-1]))
+        self.assertTrue(d.zoom_hide.isHidden())
+        d.zoom_rate.setValue(1)
+        self.assertIn("too soon", d.note.text())
+        d.zoom_first.setValue(1200)
+        self.assertTrue(valid_motion(d.stack[-1]))
+        self.assertFalse(valid_motion((ZOOM_IN,-100,400,200,0)))
+        self.assertFalse(valid_motion((ZOOM_IN,-100,100,10001,1)))
+        d.shutdown()
+        restored.shutdown()
+
     def test_spiral_settings(self):
         from motion_dialog import MotionDialog
-        from motion import SPIRAL_BOTH, ROTATE
+        from motion import SPIRAL_IN, SPIRAL_BOTH, ROTATE
         from clip_transform import valid_timing
 
         path = self.folder / "image.png"
         Image.new("RGB", (80, 80), "red").save(path)
         dialog = MotionDialog(self.w, str(path), [5, 0, 0, 0])
-        dialog.effects.setCurrentIndex(SPIRAL_BOTH)
+        dialog.effects.setCurrentIndex(dialog.effects.findData(SPIRAL_IN))
+        dialog.mode.setCurrentIndex(dialog.mode.findData(SPIRAL_BOTH))
         self.assertEqual(dialog.values()[-1], 0)
         dialog.spin.setChecked(True)
         dialog.rpm.setValue(24)
@@ -549,7 +748,7 @@ class Controls(unittest.TestCase):
         restored = MotionDialog(self.w, str(path), timing)
         self.assertEqual(restored.values(), dialog.values())
         restored.effects.setCurrentIndex(1)
-        restored.effects.setCurrentIndex(ROTATE)
+        restored.effects.setCurrentIndex(restored.effects.findData(ROTATE))
         self.assertTrue(valid_timing(restored.result_timing()))
         dialog.shutdown()
         restored.shutdown()
@@ -584,6 +783,41 @@ class Controls(unittest.TestCase):
             QTest.mouseMove(view, a)
             QTest.mouseRelease(view, Qt.LeftButton, pos=a)
             self.assertTrue(view.whole)
+
+    def test_empty_preview_deselects(self):
+        from layers import rows
+        w = self.w
+        path = self.folder / "gap.png"
+        Image.new("RGBA", (80,80), "red").save(path)
+        w.insert([str(path)])
+        w.layers.write([[str(path), [0,.18,x,0,0,0,0],None] for x in (-160,160)],0)
+        wait(300)
+        view = w.view
+        item = w.items.currentItem()
+        before = rows(item)
+        gap = view.rect().center() + QPointF(0,20).toPoint()
+        self.assertEqual(view.layer_at(QPointF(gap)),-1)
+        for select in (lambda: w.layers.select(0), w.layers.select_all,
+                       lambda: w.layers.select(-1,clip=True), w.layers.select_all):
+            select()
+            self.assertTrue(view.controls)
+            QTest.mouseClick(view,Qt.LeftButton,pos=gap)
+            self.assertFalse(view.controls)
+            self.assertFalse(view.whole)
+            self.assertFalse(w.layers.multiple)
+            self.assertEqual(w.layers.index,-1)
+            self.assertFalse(w.tree.selectedItems())
+            self.assertIsNone(w.tree.currentItem())
+            self.assertIs(w.items.currentItem(),item)
+            self.assertEqual(rows(item),before)
+        w.layers.select_all()
+        w.layers.group_selected()
+        wait(250)
+        QTest.mouseClick(view,Qt.LeftButton,Qt.ControlModifier,gap)
+        self.assertFalse(view.controls)
+        self.assertFalse(w.tree.selectedItems())
+        QTest.mouseClick(view,Qt.LeftButton,pos=view.polygons[0].boundingRect().center().toPoint())
+        self.assertEqual(w.layers.index,-2)
 
     def test_selected_play(self):
         from packages import write_package
@@ -896,6 +1130,71 @@ class Controls(unittest.TestCase):
         self.assertTrue(Path(video).is_file())
         QApplication.clipboard().clear()
 
+    def test_double_click_edit(self):
+        from motion import defaults, ROTATE
+        from layer_filters import BLUR
+        from motion_dialog import MotionDialog
+        from layers import TIMING, save_groups, rows
+        from effect_tree import save_stack
+        from preview_tree import CHAIN
+
+        w = self.w
+        tree = w.tree
+        path = self.folder / "graphic.png"
+        Image.new("RGB",(80,80),"green").save(path)
+        w.insert([str(path)])
+        item = w.items.currentItem()
+        item.setData(CHAIN,[["s","Nested"]])
+        stack = [["",list(defaults(k))] for k in (ROTATE,BLUR)]
+        save_groups(item,[dict(name="Team",members=[0,1],stack=stack)])
+        save_stack(item,stack)
+        w.layers.write([[str(path),[0,.32,x,0,0,0,0,*defaults(ROTATE),*defaults(BLUR)],None]
+                        for x in (-110,110)],0)
+        wait(300)
+        leaf = tree.leaves[0]
+        group = leaf.group_nodes[-2]
+        layer = leaf.layer_nodes[0]
+        def click(node):
+            tree.scrollToItem(node)
+            wait()
+            pt = tree.visualItemRect(node).center()
+            self.assertIs(tree.itemAt(pt),node)
+            QTest.mouseClick(tree.viewport(),Qt.LeftButton,pos=pt)
+            QTest.mouseDClick(tree.viewport(),Qt.LeftButton,pos=pt)
+            QTest.mouseRelease(tree.viewport(),Qt.LeftButton,pos=pt)
+        visits = []
+        def edit(d):
+            visits.append((d.windowTitle(),d.stack_list.currentRow(),len(d.timing_fields)))
+            d.shutdown()
+            return 0
+        with patch.object(MotionDialog,"exec",edit):
+            for node in [layer.child(1),group.child(group.fx_offset+1),
+                         leaf.child(leaf.layer_count+1),group,layer,leaf]:
+                click(node)
+            self.assertEqual([v[1] for v in visits],[1,1,1,-1,0,0])
+            self.assertEqual([v[2] for v in visits],[0,0,0,0,4,4])
+            self.assertIn("Team",visits[1][0])
+            self.assertIn("Team",visits[3][0])
+            wait(250)
+            pt = w.view.polygons[0].boundingRect().center().toPoint()
+            QTest.mouseDClick(w.view,Qt.LeftButton,pos=pt)
+            self.assertIn("Team",visits[-1][0])
+        original = rows(item)
+        def change(d):
+            d.timing_fields[0].setValue(7)
+            d.shutdown()
+            return 1
+        with patch.object(MotionDialog,"exec",change):
+            QTest.mouseDClick(w.strip,Qt.LeftButton,pos=w.strip.rect().center())
+        self.assertEqual(item.data(TIMING)[0],7)
+        self.assertEqual(rows(item),original)
+        with patch.object(w,"show_settings") as show:
+            click(tree.groups[0])
+            show.assert_called_once()
+        click(tree.groups[1])
+        self.assertEqual(tree.state(),tree.State.EditingState)
+        QTest.keyClick(QApplication.focusWidget(),Qt.Key_Escape)
+
     def test_inline_names(self):
         from motion import defaults, ROTATE
         from layer_filters import BLUR
@@ -934,7 +1233,7 @@ class Controls(unittest.TestCase):
                 QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
                 self.assertNotEqual(tree.state(), tree.State.EditingState)
                 QTest.mouseClick(tree.viewport(), Qt.LeftButton, pos=pos)
-            wait()
+            wait(30 if menu else QApplication.doubleClickInterval() + 80)
             field = next((f for f in tree.findChildren(QLineEdit) if f.isVisible()), None)
             self.assertIsNotNone(field, name)
             field.setText(name)
@@ -2047,7 +2346,8 @@ class Controls(unittest.TestCase):
                   patch.object(w, "confirm_removal", return_value=True) as confirm,
                   patch("studio.publish_show") as send):
                 w.copy_up.click()
-                online.call_args.args[1]((entries, (1, 1)))
+                with patch("studio.playlist", return_value=(entries, (1,1))):
+                    online.call_args.args[1](online.call_args.args[0]())
                 self.assertEqual(confirm.call_args.args[2:], ("Full program", 6, 3))
                 online.call_args.args[0]()
                 project, items = send.call_args.args[1:3]
@@ -2095,12 +2395,14 @@ class Controls(unittest.TestCase):
               patch("studio.publish_show") as send):
             lib.publish_button.click()
             check = online.call_args.args[1]
-            check((entries, (1, 1)))
+            with patch("studio.playlist", return_value=(entries, (1,1))):
+                prepared = online.call_args.args[0]()
+            check(prepared)
             self.assertEqual(confirm.call_args.args[2:], ("Saved", 5, 2))
             self.assertEqual(online.call_count, 1)
             self.assertEqual(w.project_data(), original)
             confirm.return_value = True
-            check((entries, (1, 1)))
+            check(prepared)
             self.assertEqual(online.call_count, 2)
             online.call_args.args[0]()
             project, items = send.call_args.args[1:3]
@@ -2110,6 +2412,87 @@ class Controls(unittest.TestCase):
             self.assertEqual(w.project_data(), original)
             w.sending = False
             w.lock_editing(False)
+
+    def test_background_publish_snapshot(self):
+        from threading import Event, get_ident
+        from layers import TIMING
+        from packages import load_saved
+        w = self.w
+        image = self.folder / "preview.png"
+        Image.new("RGB",(60,60),"blue").save(image)
+        w.title.setText("Approved")
+        w.show_timing = [2,0,0,0]
+        w.insert([str(image)])
+        wait(240)
+        w.connected = True
+        w.guard = Mock()
+        w.guard.poll.return_value = None
+        checked, checking, uploading, finish = (Event() for _ in range(4))
+        entries = [("Old",b"12345678",4)]
+        sent = {}
+        threads = []
+
+        def inspect():
+            threads.append(get_ident())
+            checking.set()
+            checked.wait(6)
+            return entries, (1,1)
+
+        def send(library, project, items, *args, progress, **kwargs):
+            threads.append(get_ident())
+            progress(36,"Encoding display files")
+            uploading.set()
+            finish.wait(6)
+            sent.update(project)
+            return [("Approved",b"abcdefgh",2)], (1,1)
+
+        def until(predicate):
+            for _ in range(200):
+                wait(15)
+                if predicate():
+                    return
+            self.fail("Worker did not reach expected stage")
+
+        with (patch("studio.playlist",side_effect=inspect),
+              patch.object(w,"confirm_removal",return_value=True) as approve,
+              patch("studio.publish_show",side_effect=send) as worker,
+              patch.object(w,"start_monitor")):
+            try:
+                w.publish()
+                until(checking.is_set)
+                self.assertTrue(w.title.isEnabled())
+                w.title.setText("New draft")
+                checked.set()
+                until(lambda: uploading.is_set() and w.publish_bar.value()==36)
+                self.assertEqual(approve.call_args.args[2],"Approved")
+                self.assertTrue(all(t != get_ident() for t in threads))
+                for control in (w.tree,w.strip,w.layers,w.primary,w.stop_button,w.show_library,w.title):
+                    self.assertTrue(control.isEnabled(),control)
+                for control in (w.toggle,w.refresh_button,w.copy_up,w.clear_live,w.load_playlist,w.test_button):
+                    self.assertFalse(control.isEnabled(),control)
+                w.publish()
+                self.assertEqual(worker.call_count,1)
+                w.timing[0].setValue(6)
+                self.assertEqual(w.items.currentItem().data(TIMING)[0],6)
+                w.insert([str(image)])
+                path=w.shows/"Saved while publishing.spinshow"
+                w.save_project(path)
+                self.assertEqual(len(load_saved(path,w.library)["items"]),2)
+                draft=w.project_data()
+                w.primary.click()
+                until(lambda: w.stream is not None)
+                w.stop_button.click()
+                self.assertTrue(w.online_job)
+            finally:
+                checked.set()
+                finish.set()
+                until(lambda: not w.online_job)
+            self.assertTrue(w.copy_up.isEnabled())
+            self.assertEqual(sent["name"],"Approved")
+            self.assertEqual(len(sent["items"]),1)
+            self.assertEqual(sent["items"][0][1][0],2)
+            self.assertEqual(w.project_data(),draft)
+            self.assertEqual(w.entries[0][0],"Approved")
 
     def test_publish_progress(self):
         import struct
