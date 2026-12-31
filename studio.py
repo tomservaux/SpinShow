@@ -145,6 +145,11 @@ class Studio(QWidget):
         self.selector.setPlaceholderText("No display")
         self.selector.setFixedWidth(184)
         top.addWidget(self.selector)
+        from updates import StartupNotice
+
+        self.update_notice = StartupNotice(self)
+        top.addWidget(self.update_notice)
+        self.update_notice.start(self.config.get("startup_updates") is True)
         self.top_settings = button("Settings", self.settings_dialog, top)
         self.top_settings.setToolTip("Settings • Displays and defaults • Ctrl+,")
         self.selector.activated.connect(self.choose_target)
@@ -617,13 +622,19 @@ class Studio(QWidget):
         if self.save_config(dict(self.config, active=uid)):
             self.connect_fan()
 
-    def settings_dialog(self):
+    def settings_dialog(self, *, review=False):
         if self.target_busy():
             self.status.setText("Wait for the current operation to finish.")
             return
         locked = self.guard and self.guard.poll() is None
         dlg = Preferences(self, self.config, bool(locked))
+        if self.update_notice.release:
+            dlg.updates.show_release(self.update_notice.release)
+        if review:
+            dlg.tabs.setCurrentWidget(dlg.updates)
         if dlg.exec() and self.save_config(dlg.data):
+            if not self.config.get("startup_updates"):
+                self.update_notice.clear_notice()
             self.populate_selector()
             if not self.items.count() and not self.title.text():
                 self.defaults()

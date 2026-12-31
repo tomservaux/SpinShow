@@ -228,7 +228,9 @@ class Preferences(QDialog):
         from updates import UpdatePanel
 
         self.updates = UpdatePanel(self)
+        self.updates.automatic.setChecked(data.get("startup_updates") is True)
         tabs.addTab(self.updates, "Updates")
+        self.tabs = tabs
         controls(layout, self.accept, self.reject)
 
     def pick(self):
@@ -313,6 +315,7 @@ class Preferences(QDialog):
         for scope, check in self.warnings.items():
             self.data["arm_" + scope] = not check.isChecked()
         self.data.update(
+            startup_updates=self.updates.automatic.isChecked(),
             history_size=self.history_size.value(),
             fit=self.mode.currentIndex(),
             snap=self.snap.value(),

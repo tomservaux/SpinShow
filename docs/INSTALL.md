@@ -73,7 +73,7 @@ The installer targets 64-bit Python. Display switching and restoration are manua
 
 ## Updates
 
-Open **Settings → Updates** and click the circular arrows beside **Check for updates**. SpinShow contacts GitHub only when you check. You need internet access, so use Ethernet or switch away from the display network if necessary.
+Open **Settings → Updates** and click the circular arrows beside **Check for updates**. Enable **Check for updates when SpinShow starts** and save with the check mark to run one background check per launch. This option defaults to off. An available update appears beside the Settings gear. Click the notice to review release notes. Offline launches skip the check and connection failures stay silent. Downloads and installation still require confirmation. You need internet access, so use Ethernet or switch away from the display network if necessary.
 
 1. Review the installed version, new version, download size and release notes.
 2. Click the download icon beside **Install update** and confirm. Canceling Settings during the download leaves the current installation in place.

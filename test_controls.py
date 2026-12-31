@@ -1021,6 +1021,37 @@ class Controls(unittest.TestCase):
         self.assertEqual(w.padding, "clear")
         wait(100)
 
+    def test_startup_notice(self):
+        import updates
+        from test_updates import metadata
+
+        w = self.w
+        notice = w.update_notice
+        with patch("updates.fetch") as fetch:
+            notice.start(False)
+            with patch.object(sys, "argv", ["studio", "--offline"]):
+                notice.start(True)
+            self.assertFalse(notice.timer.isActive())
+            fetch.assert_not_called()
+            fetch.return_value = io.BytesIO(json.dumps(metadata()).encode())
+            notice.start(True)
+            wait(400)
+            fetch.assert_called_once_with(updates.LATEST)
+        self.assertTrue(notice.isVisible())
+        self.assertIn("v0.10.0", notice.text())
+        with patch("studio.Preferences") as dialog:
+            d = dialog.return_value
+            d.exec.return_value = False
+            notice.linkActivated.emit("updates")
+            d.tabs.setCurrentWidget.assert_called_once_with(d.updates)
+            d.updates.show_release.assert_called_once_with(notice.release)
+        notice.clear_notice()
+        with patch("updates.fetch", side_effect=OSError("offline")):
+            notice.start(True)
+            wait(400)
+        self.assertTrue(notice.isHidden())
+        self.assertFalse(notice.timer.isActive())
+
     def test_top_settings(self):
         with patch("studio.Preferences") as dialog:
             dialog.return_value.exec.return_value = False
@@ -1044,12 +1075,15 @@ class Controls(unittest.TestCase):
         d.data["displays"].append(OTHER)
         d.reload()
         d.default.setCurrentIndex(1)
+        self.assertFalse(d.updates.automatic.isChecked())
+        d.updates.automatic.setChecked(True)
         d.timing[0].setValue(7)
         d.snap.setValue(0.25)
         d.mode.setCurrentIndex(1)
         d.accept()
         w.save_config(d.data)
         w.populate_selector()
+        self.assertTrue(settings(w.config_path)["startup_updates"])
         self.assertEqual(selected(settings(w.config_path)), OTHER)
         self.assertEqual(w.profile, ORIGINAL)
         w.new_show()

@@ -25,10 +25,11 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QMessageBox,
     QDialog,
+    QCheckBox,
 )
 from icons import Action
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 REPO = "tomservaux/SpinShow"
 LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES = f"https://github.com/{REPO}/releases"
@@ -145,6 +146,43 @@ def worker(release, cancel, messages):
         )
 
 
+class StartupNotice(QLabel):
+    """Check once without interrupting editing, connecting or playback."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.hide()
+        self.release = None
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.poll)
+        self.setToolTip("Review the new release in Settings")
+        self.linkActivated.connect(lambda _: parent.settings_dialog(review=True))
+
+    def start(self, enabled):
+        if not enabled or "--offline" in sys.argv:
+            return
+        self.messages = SimpleQueue()
+        self.timer.start(200)
+        Thread(target=worker, args=(None, Event(), self.messages), daemon=True).start()
+
+    def poll(self):
+        if self.messages.empty():
+            return
+        self.timer.stop()
+        kind, release = self.messages.get()
+        if kind == "checked" and release:
+            self.release = release
+            self.setText(
+                f'<a href="updates" style="color:#81dfc8">Update {release.tag} available</a>'
+            )
+            self.show()
+
+    def clear_notice(self):
+        self.timer.stop()
+        self.release = None
+        self.hide()
+
+
 class UpdatePanel(QWidget):
     def __init__(self, dialog):
         super().__init__(dialog)
@@ -160,6 +198,11 @@ class UpdatePanel(QWidget):
                 f"SpinShow {VERSION} • {'Experimental Windows' if sys.platform == 'win32' else 'Linux'}"
             )
         )
+        self.automatic = QCheckBox("Check for updates when SpinShow starts")
+        self.automatic.setToolTip(
+            "Check GitHub once at startup. Installation always requires confirmation."
+        )
+        layout.addWidget(self.automatic)
         row = QHBoxLayout()
         layout.addLayout(row)
         self.check = Action("Check for updates")
@@ -186,6 +229,15 @@ class UpdatePanel(QWidget):
     def stop(self, *args):
         self.cancel.set()
         self.timer.stop()
+
+    def show_release(self, item):
+        self.release = item
+        self.install.setEnabled(bool(item))
+        if item:
+            self.status.setText(f"{item.tag} available • {item.size / 1024**2:.1f} MiB")
+            self.notes.setPlainText(item.notes)
+        else:
+            self.status.setText("SpinShow is up to date.")
 
     def start_check(self):
         self.notes.clear()
@@ -241,15 +293,7 @@ class UpdatePanel(QWidget):
             if kind == "error":
                 self.status.setText(item)
             elif kind == "checked":
-                self.release = item
-                self.install.setEnabled(bool(item))
-                if item:
-                    self.status.setText(
-                        f"{item.tag} available • {item.size / 1024**2:.1f} MiB"
-                    )
-                    self.notes.setPlainText(item.notes)
-                else:
-                    self.status.setText("SpinShow is up to date.")
+                self.show_release(item)
             elif item:
                 self.ready = item
                 self.dialog.accept()
